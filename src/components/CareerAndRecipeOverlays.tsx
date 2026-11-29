@@ -36,6 +36,65 @@ interface VipOrderTicketCardProps {
   onNextGuest: () => void;
 }
 
+function formatTimer(secs: number): string {
+  const m = Math.floor(secs / 60);
+  const s = Math.floor(secs % 60);
+  return `${m}:${s < 10 ? '0' : ''}${s}`;
+}
+
+interface VipPatienceDisplayProps {
+  orderId: string;
+  patienceSeconds: number;
+  patienceRatioRef: React.MutableRefObject<number>;
+  paused: boolean;
+  onTickPercent?: (pct: number) => void;
+}
+
+const VipPatienceCountdown: React.FC<
+  VipPatienceDisplayProps & { barRef: React.RefObject<HTMLDivElement | null> }
+> = React.memo(({ orderId, patienceSeconds, patienceRatioRef, paused, barRef }) => {
+  const [remainingSeconds, setRemainingSeconds] = useState(patienceSeconds);
+
+  useEffect(() => {
+    setRemainingSeconds(patienceSeconds);
+    patienceRatioRef.current = 1;
+    if (barRef.current) {
+      barRef.current.style.transform = 'scaleX(1)';
+      barRef.current.className =
+        'h-full w-full origin-left transition-transform duration-300 bg-emerald-400';
+    }
+  }, [orderId, patienceSeconds, patienceRatioRef, barRef]);
+
+  useEffect(() => {
+    if (paused) return;
+    const timer = window.setInterval(() => {
+      if (document.hidden) return;
+      setRemainingSeconds((prev) => {
+        const next = Math.max(0, prev - 1);
+        const ratio = next / patienceSeconds;
+        patienceRatioRef.current = ratio;
+        if (barRef.current) {
+          barRef.current.style.transform = `scaleX(${ratio})`;
+          const pct = ratio * 100;
+          barRef.current.className = `h-full w-full origin-left transition-transform duration-300 ${
+            pct > 45 ? 'bg-emerald-400' : pct > 20 ? 'bg-amber-400' : 'bg-rose-500'
+          }`;
+        }
+        return next;
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [paused, patienceSeconds, patienceRatioRef, barRef]);
+
+  if (paused) return null;
+  return (
+    <span className="inline-flex items-center gap-1 font-mono-tabular text-[11px] text-stone-300">
+      <Clock className="h-3 w-3 text-amber-400" />
+      {formatTimer(remainingSeconds)}
+    </span>
+  );
+});
+
 export const VipOrderTicketCard: React.FC<VipOrderTicketCardProps> = React.memo(({
   order,
   session,
@@ -45,34 +104,9 @@ export const VipOrderTicketCard: React.FC<VipOrderTicketCardProps> = React.memo(
   onNextGuest,
 }) => {
   const [minimized, setMinimized] = useState(false);
-  const [remainingSeconds, setRemainingSeconds] = useState(order.patienceSeconds);
-
-  useEffect(() => {
-    setRemainingSeconds(order.patienceSeconds);
-    patienceRatioRef.current = 1;
-  }, [order.id, order.patienceSeconds, patienceRatioRef]);
-
-  useEffect(() => {
-    if (evaluation) return;
-    const timer = window.setInterval(() => {
-      if (document.hidden) return;
-      setRemainingSeconds((prev) => {
-        const next = Math.max(0, prev - 1);
-        patienceRatioRef.current = next / order.patienceSeconds;
-        return next;
-      });
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [evaluation, order.patienceSeconds, patienceRatioRef]);
+  const patienceBarRef = React.useRef<HTMLDivElement | null>(null);
 
   const criteria = useMemo(() => getOrderCriteriaStatus(session, order), [session, order]);
-  const patiencePct = Math.max(0, Math.min(100, (remainingSeconds / order.patienceSeconds) * 100));
-
-  const formatTimer = (secs: number) => {
-    const m = Math.floor(secs / 60);
-    const s = Math.floor(secs % 60);
-    return `${m}:${s < 10 ? '0' : ''}${s}`;
-  };
 
   return (
     <aside
@@ -107,12 +141,13 @@ export const VipOrderTicketCard: React.FC<VipOrderTicketCardProps> = React.memo(
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {!evaluation && (
-            <span className="inline-flex items-center gap-1 font-mono-tabular text-[11px] text-stone-300">
-              <Clock className="h-3 w-3 text-amber-400" />
-              {formatTimer(remainingSeconds)}
-            </span>
-          )}
+          <VipPatienceCountdown
+            orderId={order.id}
+            patienceSeconds={order.patienceSeconds}
+            patienceRatioRef={patienceRatioRef}
+            paused={Boolean(evaluation)}
+            barRef={patienceBarRef}
+          />
           <button
             type="button"
             onClick={() => setMinimized((m) => !m)}
@@ -124,14 +159,13 @@ export const VipOrderTicketCard: React.FC<VipOrderTicketCardProps> = React.memo(
         </div>
       </div>
 
-      {/* Patience Timer Bar (compositor-only scaleX) */}
+      {/* Patience Timer Bar (compositor-only scaleX, updated directly via ref) */}
       {!evaluation && !minimized && (
         <div className="h-1 w-full overflow-hidden bg-stone-800">
           <div
-            className={`h-full w-full origin-left transition-transform duration-300 ${
-              patiencePct > 45 ? 'bg-emerald-400' : patiencePct > 20 ? 'bg-amber-400' : 'bg-rose-500'
-            }`}
-            style={{ transform: `scaleX(${patiencePct / 100})` }}
+            ref={patienceBarRef}
+            className="h-full w-full origin-left bg-emerald-400 transition-transform duration-300"
+            style={{ transform: 'scaleX(1)' }}
           />
         </div>
       )}

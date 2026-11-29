@@ -7,9 +7,12 @@ import {
   ChevronUp,
   CircleDot,
   Citrus,
+  Eye,
   Flame,
   Hammer,
   Lightbulb,
+  Pause,
+  Play,
   RotateCcw,
   Search,
   Snowflake,
@@ -36,16 +39,29 @@ import {
   LedPuckColor,
   WaterTintId,
 } from '../types/hookah';
+import { HookahInspectView } from '../three/HookahLoungeEngine';
 import { FlavourBrandLogo, HookahBrandBadge } from './BrandLogos';
 import { BowlTemperatureGauge } from './CareerAndRecipeOverlays';
+
+const INSPECT_VIEWS: Array<{ id: HookahInspectView; label: string }> = [
+  { id: 'full', label: 'Full' },
+  { id: 'base', label: 'Glass Base' },
+  { id: 'stem', label: 'Stem & Hub' },
+  { id: 'hose', label: 'Hose' },
+  { id: 'bowl', label: 'Bowl' },
+];
 
 interface LoungeControlDockProps {
   session: HookahSessionState;
   isInhaling: boolean;
-  smokeCharge: number;
+  smokeChargeBarRef: React.RefObject<HTMLDivElement | null>;
+  inspectView: HookahInspectView;
+  inspectSpin: boolean;
   discoveredMixCount: number;
   totalSecretMixCount: number;
   onSelectHookah: (id: HookahId) => void;
+  onSelectInspectView: (view: HookahInspectView) => void;
+  onToggleInspectSpin: () => void;
   onToggleIce: () => void;
   onToggleMintLemon: () => void;
   onSelectLedPuck: (color: LedPuckColor) => void;
@@ -76,10 +92,14 @@ interface LoungeControlDockProps {
 export const LoungeControlDock: React.FC<LoungeControlDockProps> = React.memo(({
   session,
   isInhaling,
-  smokeCharge,
+  smokeChargeBarRef,
+  inspectView,
+  inspectSpin,
   discoveredMixCount,
   totalSecretMixCount,
   onSelectHookah,
+  onSelectInspectView,
+  onToggleInspectSpin,
   onToggleIce,
   onToggleMintLemon,
   onSelectLedPuck,
@@ -205,6 +225,48 @@ export const LoungeControlDock: React.FC<LoungeControlDockProps> = React.memo(({
                   >
                     Pair Chillam
                     <ArrowRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Compact Close-Up Inspection & Rotation Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-black/45 px-2.5 py-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-stone-300">
+                    <Eye className="h-3 w-3 text-amber-300" />
+                    Inspect:
+                  </span>
+                  {INSPECT_VIEWS.map((view) => (
+                    <button
+                      key={view.id}
+                      type="button"
+                      onClick={() => onSelectInspectView(view.id)}
+                      className={`rounded-md border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap transition-colors ${
+                        inspectView === view.id
+                          ? 'border-amber-400/75 bg-amber-500/20 text-amber-200'
+                          : 'border-white/10 bg-white/5 text-stone-300 hover:bg-white/10'
+                      }`}
+                    >
+                      {view.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <span className="hidden text-[10px] text-stone-400 md:inline">
+                    Drag to orbit · Scroll to zoom · Double-click part to focus
+                  </span>
+                  <button
+                    type="button"
+                    onClick={onToggleInspectSpin}
+                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap ${
+                      inspectSpin
+                        ? 'border-amber-400/60 bg-amber-950/55 text-amber-200'
+                        : 'border-white/10 bg-white/5 text-stone-300 hover:bg-white/10'
+                    }`}
+                  >
+                    {inspectSpin ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+                    {inspectSpin ? 'Pause Spin' : 'Auto Spin'}
                   </button>
                 </div>
               </div>
@@ -628,16 +690,19 @@ export const LoungeControlDock: React.FC<LoungeControlDockProps> = React.memo(({
               </div>
 
               {/* Coal Heat Progress Strip */}
-              {burnerCoals.length > 0 && (
-                <div className="flex items-center gap-3 text-[11px] text-stone-300">
-                  <span>Burner Temp:</span>
-                  {burnerCoals.map((c) => (
-                    <span key={c.id} className="font-mono-tabular text-amber-300">
-                      #{c.id}: {Math.round(c.heat)}%
-                    </span>
-                  ))}
-                </div>
-              )}
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-stone-400">
+                <span>Tip: Click any 3D coal directly on the tray, burner, or bowl to move/flip it.</span>
+                {burnerCoals.length > 0 && (
+                  <div className="flex items-center gap-3 text-stone-300">
+                    <span>Burner Temp:</span>
+                    {burnerCoals.map((c) => (
+                      <span key={c.id} className="font-mono-tabular text-amber-300">
+                        #{c.id}: {Math.round(c.heat)}%
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
 
               <div className="flex gap-2 overflow-x-auto pb-1">
                 {COALS.map((c) => {
@@ -718,8 +783,9 @@ export const LoungeControlDock: React.FC<LoungeControlDockProps> = React.memo(({
 
                 <div className="h-2 w-full overflow-hidden rounded-full bg-stone-800">
                   <div
-                    className="h-full w-full origin-left bg-gradient-to-r from-amber-500 via-orange-400 to-amber-100 transition-transform duration-75"
-                    style={{ transform: `scaleX(${smokeCharge / 100})` }}
+                    ref={smokeChargeBarRef}
+                    className="h-full w-full origin-left bg-gradient-to-r from-amber-500 via-orange-400 to-amber-100 will-change-transform"
+                    style={{ transform: 'scaleX(0)' }}
                   />
                 </div>
 
@@ -730,13 +796,14 @@ export const LoungeControlDock: React.FC<LoungeControlDockProps> = React.memo(({
                     onPointerUp={onStopInhale}
                     onPointerLeave={onStopInhale}
                     onPointerCancel={onStopInhale}
+                    title="Or press Spacebar / click & hold the 3D hookah mouthpiece"
                     className={`flex-1 touch-manipulation rounded-xl px-3 py-2.5 text-xs font-bold tracking-wide uppercase transition-transform select-none whitespace-nowrap ${
                       isInhaling
                         ? 'bg-orange-500 text-stone-950 scale-[0.98]'
                         : 'bg-amber-500 text-stone-950 hover:bg-amber-400'
                     }`}
                   >
-                    {isInhaling ? 'Inhaling... Release' : 'Hold to Puff (Space)'}
+                    {isInhaling ? 'Inhaling... Release' : 'Hold to Puff (Space / 3D Tip)'}
                   </button>
                   <button
                     type="button"

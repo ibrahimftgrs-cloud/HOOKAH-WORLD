@@ -6,23 +6,37 @@ import {
   BowlId,
   CoalPieceState,
   CoalTypeId,
+  EnginePerfMetrics,
   FoilHole,
   HookahId,
   HookahSessionState,
+  LoungeEnvironmentId,
   LoungeThemeId,
+  QualityPresetId,
   StageId,
+  TimeOfDayId,
 } from '../types/hookah';
 import {
   buildBowlMesh,
   buildCoalPieceMesh,
   buildHookahMesh,
   BuiltHookahRefs,
+  HOSE_FLEX_UNIFORM,
   SHARED_BUILDER_RESOURCES,
+  WATER_WAVE_UNIFORM,
 } from './hookahBuilder';
 import {
+  createSecondaryEnvironmentsRig,
+  SecondaryEnvironmentsRig,
+} from './loungeEnvironments';
+import {
+  createBokehOrbTexture,
+  createDarkMarbleTextures,
+  createDarkStoneWallTextures,
   createFoilTextureSet,
   createMahoganyTextures,
-  createSmokeCloudTexture,
+  createSmokeCloudTextureSet,
+  disposeHookahSurfaceDetailTextures,
   disposeTobaccoTextureCache,
   getCachedTobaccoTextures,
 } from './proceduralTextures';
@@ -120,6 +134,8 @@ interface SmokeCloudUnit {
   sideDrift: number;
   baseScale: number;
   growRate: number;
+  aspect: number;
+  rotSpeed: number;
   life: number;
   maxLife: number;
   opacityFactor: number;
@@ -156,10 +172,20 @@ interface SmokeORingUnit {
   baseB: number;
 }
 
+export type HookahInspectView = 'full' | 'base' | 'stem' | 'hose' | 'bowl';
+
 export interface EngineCallbacks {
   onFoilPoke?: (hole: FoilHole) => void;
   onBowlClickInStage3?: (nx: number, ny: number) => void;
   onSelectBowlInTray?: (bowlId: BowlId) => void;
+  onInspectViewChange?: (view: HookahInspectView) => void;
+  onVaseClick?: () => void;
+  onCoalClickInStage5?: (coalId: number) => void;
+  onBowlCoalTapInStage6?: () => void;
+  onMouthpieceInhaleStart?: () => void;
+  onMouthpieceInhaleEnd?: () => void;
+  onThunder?: () => void;
+  onPerfMetrics?: (metrics: EnginePerfMetrics) => void;
 }
 
 export class HookahLoungeEngine {
@@ -170,6 +196,8 @@ export class HookahLoungeEngine {
   private controls: OrbitControls;
   private isSoftwareGl: boolean;
   private isLowTier: boolean;
+  private effectTier: 'low' | 'medium' | 'high';
+  private qualityPreset: QualityPresetId = 'auto';
   private maxAniso: number;
   private basePixelRatio: number;
   private currentPixelRatio: number;
@@ -180,7 +208,7 @@ export class HookahLoungeEngine {
   private isPageHidden = false;
   private contextLost = false;
 
-  // Adaptive performance & shadow throttling
+  // Adaptive performance, shadow throttling & telemetry
   private fpsLastCheckMs = 0;
   private fpsFrameCount = 0;
   private fpsLowStreak = 0;
@@ -191,28 +219,70 @@ export class HookahLoungeEngine {
   private hoverNeedsRaycast = false;
   private lastFoilKey = '';
   private lastCoalSyncKey = '';
+  private frameRing = new Float64Array(120);
+  private frameScratch = new Float64Array(120);
+  private frameRingIdx = 0;
+  private frameRingCount = 0;
+  private lastPerfEmitMs = 0;
+  private lastLoopTickMs = 0;
+  private perfListeners = new Set<(metrics: EnginePerfMetrics) => void>();
+  private calmBubblesZeroed = false;
+  private allowAnisotropy = false;
 
-  // Camera interpolation state
+  // Camera interpolation & close-up inspection state
   private camTargetPos = new THREE.Vector3(0, 2.2, 4.4);
   private camTargetLook = new THREE.Vector3(0, 1.35, 0);
   private camTransitionActive = true;
+  private inspectSpinEnabled = true;
+  private activeInspectView: HookahInspectView = 'full';
 
-  // Environment props & theme targets
+  // Environment props, venue groups & atmosphere targets
+  private modernLuxuryBackGroup = new THREE.Group();
+  private edisonPendantsGroup = new THREE.Group();
+  private lanternsGroup = new THREE.Group();
+  private envRig: SecondaryEnvironmentsRig | null = null;
   private hemiLight: THREE.HemisphereLight | null = null;
   private keyLight: THREE.DirectionalLight | null = null;
   private rimLight: THREE.DirectionalLight | null = null;
   private neonStripMesh: THREE.Mesh | null = null;
+  private underCounterGlowMat: THREE.MeshBasicMaterial | null = null;
+  private kickplateLedMat: THREE.MeshBasicMaterial | null = null;
+  private shelfLedMat: THREE.MeshBasicMaterial | null = null;
+  private shelfWashMat: THREE.MeshBasicMaterial | null = null;
+  private displayBaseGlowMat: THREE.MeshBasicMaterial | null = null;
+  private wallEmblemLedMat: THREE.MeshBasicMaterial | null = null;
   private backWallMesh: THREE.Mesh | null = null;
+  private loungeFloorMat: THREE.MeshStandardMaterial | null = null;
   private lanterns: Array<{
     group: THREE.Group;
     bodyMat: THREE.MeshStandardMaterial;
+    beam: THREE.Mesh;
     beamMat: THREE.MeshBasicMaterial;
-    light: THREE.PointLight;
     phase: number;
   }> = [];
+  private lanternMainLight: THREE.PointLight | null = null;
+  private edisonPendants: Array<{
+    group: THREE.Group;
+    filamentMat: THREE.MeshBasicMaterial;
+    haloMat: THREE.SpriteMaterial;
+    phase: number;
+  }> = [];
+  private bokehSprites: Array<{
+    sprite: THREE.Sprite;
+    mat: THREE.SpriteMaterial;
+    baseOpacity: number;
+    phase: number;
+    baseY: number;
+  }> = [];
+  private bokehTex: THREE.CanvasTexture | null = null;
+  private loungeTexturesToDispose: THREE.Texture[] = [];
   private dustPoints: THREE.Points | null = null;
   private starPoints: THREE.Points | null = null;
   private currentTheme: LoungeThemeId | null = null;
+  private currentEnvironment: LoungeEnvironmentId | null = null;
+  private currentTimeOfDay: TimeOfDayId | null = null;
+  private currentCustomizationKey = '';
+  private mouthpieceHoldActive = false;
 
   // Active Hookah, Bowl & Vase Infusions
   private hookahGroupContainer = new THREE.Group();
@@ -268,6 +338,7 @@ export class HookahLoungeEngine {
   private burnerGroup = new THREE.Group();
   private burnerCoilMesh: THREE.Mesh | null = null;
   private burnerLight: THREE.PointLight | null = null;
+  private bowlCoalLight: THREE.PointLight | null = null;
   private coalMeshes: Array<{
     id: number;
     mesh: THREE.Mesh;
@@ -285,18 +356,20 @@ export class HookahLoungeEngine {
   private smokeGroup = new THREE.Group();
   private smokePool: SmokeCloudUnit[] = [];
   private oRingPool: SmokeORingUnit[] = [];
-  private smokeTex: THREE.CanvasTexture;
+  private smokeTextures: THREE.CanvasTexture[];
 
   // Interaction
   private raycaster = new THREE.Raycaster();
   private pointerNdc = new THREE.Vector2();
   private callbacks: EngineCallbacks;
 
-  // Latest synced session snapshot
+  // Latest synced session snapshot & physical effect envelopes
   private state: HookahSessionState;
   private isInhaling = false;
   private inhaleIntensity = 0;
   private waterFillAnim = 1;
+  private waterSplashEnergy = 0;
+  private waterAgitation = 0;
   private smoothedHeatNorm: number;
 
   constructor(
@@ -333,24 +406,31 @@ export class HookahLoungeEngine {
       window.innerWidth < 768 ||
       hwThreads <= 4 ||
       (devMem !== undefined && devMem <= 4);
+    this.effectTier =
+      this.isSoftwareGl || this.isLowTier
+        ? 'low'
+        : hwThreads >= 8 && (devMem === undefined || devMem >= 8)
+        ? 'high'
+        : 'medium';
 
     this.basePixelRatio = this.isSoftwareGl
       ? 1
       : this.isLowTier
-      ? Math.min(window.devicePixelRatio || 1, 1.25)
-      : Math.min(window.devicePixelRatio || 1, 1.75);
+      ? Math.min(window.devicePixelRatio || 1, 1.15)
+      : Math.min(window.devicePixelRatio || 1, 1.5);
     this.currentPixelRatio = this.basePixelRatio;
 
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
+      antialias: !this.isSoftwareGl && !this.isLowTier,
       powerPreference: 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.15;
     this.renderer.setPixelRatio(this.currentPixelRatio);
+    this.renderer.transmissionResolutionScale = 0.25;
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.shadowMap.autoUpdate = false;
     this.renderer.shadowMap.needsUpdate = true;
 
@@ -374,10 +454,14 @@ export class HookahLoungeEngine {
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = !this.isSoftwareGl;
-    this.controls.dampingFactor = 0.06;
+    this.controls.dampingFactor = 0.055;
+    this.controls.rotateSpeed = 0.75;
+    this.controls.zoomSpeed = 0.85;
+    this.controls.panSpeed = 0.65;
+    this.controls.minPolarAngle = 0.16;
     this.controls.maxPolarAngle = Math.PI * 0.485;
-    this.controls.minDistance = 0.7;
-    this.controls.maxDistance = 8.5;
+    this.controls.minDistance = 0.48;
+    this.controls.maxDistance = 7.8;
     this.controls.target.copy(this.camTargetLook);
     this.controls.addEventListener('start', () => {
       // Stop scripted transition if user manually grabs OrbitControls
@@ -390,7 +474,7 @@ export class HookahLoungeEngine {
     pmrem.dispose();
 
     this.foilTexSet = createFoilTextureSet(this.maxAniso);
-    this.smokeTex = createSmokeCloudTexture();
+    this.smokeTextures = createSmokeCloudTextureSet();
 
     this.buildLoungeEnvironment();
     this.buildStageProps();
@@ -398,6 +482,12 @@ export class HookahLoungeEngine {
     this.initORingPool();
     this.initSparkPool();
     this.initAshPool();
+
+    if (this.effectTier !== 'low') {
+      this.bowlCoalLight = new THREE.PointLight('#FF6B1A', 0, 1.85);
+      this.bowlCoalLight.position.set(0, 2.75, 0);
+      this.scene.add(this.bowlCoalLight);
+    }
 
     this.scene.add(this.hookahGroupContainer);
     this.scene.add(this.trayGroup);
@@ -417,18 +507,18 @@ export class HookahLoungeEngine {
   }
 
   private buildLoungeEnvironment(): void {
-    // 3-Point + Warm/Cool Majlis Lighting Rig
+    // 3-Point + Warm/Cool Majlis Lighting Rig (foreground workbench brighter than backdrop)
     this.hemiLight = new THREE.HemisphereLight('#93C5FD', '#291711', 0.65);
     this.scene.add(this.hemiLight);
 
-    this.keyLight = new THREE.DirectionalLight('#FDE68A', 1.85);
+    this.keyLight = new THREE.DirectionalLight('#FDE68A', 1.88);
     this.keyLight.position.set(3.5, 6.2, 4.2);
     this.keyLight.castShadow = !this.isSoftwareGl;
-    const shadowSize = this.isLowTier ? 512 : 1024;
+    const shadowSize = this.isLowTier ? 512 : 768;
     this.keyLight.shadow.mapSize.set(shadowSize, shadowSize);
-    this.keyLight.shadow.camera.near = 0.5;
-    this.keyLight.shadow.camera.far = 16;
-    const d = 4.5;
+    this.keyLight.shadow.camera.near = 1.0;
+    this.keyLight.shadow.camera.far = 11.5;
+    const d = 2.15;
     this.keyLight.shadow.camera.left = -d;
     this.keyLight.shadow.camera.right = d;
     this.keyLight.shadow.camera.top = d;
@@ -441,142 +531,950 @@ export class HookahLoungeEngine {
     this.rimLight.position.set(-4.2, 3.8, -3.5);
     this.scene.add(this.rimLight);
 
-    // Mahogany Lounge Bar Counter (Top surface at y = 0)
+    // Shared Architectural Lounge Materials
     const { map: woodMap, bumpMap: woodBump } = createMahoganyTextures(this.maxAniso);
-    const barMat = new THREE.MeshStandardMaterial({
+    const { map: marbleMap, bumpMap: marbleBump } = createDarkMarbleTextures(this.maxAniso);
+    const { map: stoneMap, bumpMap: stoneBump } = createDarkStoneWallTextures(this.maxAniso);
+    this.bokehTex = createBokehOrbTexture();
+    this.loungeTexturesToDispose.push(
+      woodMap,
+      woodBump,
+      marbleMap,
+      marbleBump,
+      stoneMap,
+      stoneBump,
+      this.bokehTex
+    );
+
+    const walnutMat = new THREE.MeshStandardMaterial({
       map: woodMap,
       bumpMap: woodBump,
       bumpScale: 0.012,
-      roughness: 0.34,
+      roughness: 0.36,
       metalness: 0.08,
     });
-    const barCounter = new THREE.Mesh(new THREE.BoxGeometry(11, 0.24, 5.2), barMat);
-    barCounter.position.set(0, -0.12, 0.4);
-    barCounter.receiveShadow = true;
-    barCounter.updateMatrix();
-    barCounter.matrixAutoUpdate = false;
-    this.scene.add(barCounter);
-
-    // Brass Bar Rail Trim
-    const trimMat = new THREE.MeshStandardMaterial({
-      color: '#D97706',
-      metalness: 0.85,
-      roughness: 0.25,
+    const slateSlatMat = new THREE.MeshStandardMaterial({
+      color: '#171519',
+      roughness: 0.72,
+      metalness: 0.08,
     });
-    const frontTrim = new THREE.Mesh(new THREE.BoxGeometry(11.02, 0.04, 0.06), trimMat);
-    frontTrim.position.set(0, -0.01, 3.0);
-    frontTrim.updateMatrix();
-    frontTrim.matrixAutoUpdate = false;
-    this.scene.add(frontTrim);
+    const marbleTopMat = new THREE.MeshStandardMaterial({
+      map: marbleMap,
+      bumpMap: marbleBump,
+      bumpScale: 0.006,
+      roughness: 0.25,
+      metalness: 0.1,
+    });
+    const brassMat = new THREE.MeshStandardMaterial({
+      color: '#D4943A',
+      metalness: 0.88,
+      roughness: 0.24,
+    });
+    const matteBlackMat = new THREE.MeshStandardMaterial({
+      color: '#121216',
+      metalness: 0.45,
+      roughness: 0.48,
+    });
+    const stoneWallMat = new THREE.MeshStandardMaterial({
+      color: '#D4D0DC',
+      map: stoneMap,
+      bumpMap: stoneBump,
+      bumpScale: 0.03,
+      roughness: 0.86,
+      metalness: 0.04,
+    });
 
-    // Under-Bar Neon Glow Strip (themed dynamically)
+    this.scene.add(this.modernLuxuryBackGroup);
+    this.scene.add(this.lanternsGroup);
+    this.scene.add(this.edisonPendantsGroup);
+
+    this.buildBarCounterArchitecture(walnutMat, marbleTopMat, brassMat, matteBlackMat);
+    this.buildBackBarWallAndShelves(walnutMat, slateSlatMat, brassMat, stoneWallMat);
+    this.buildShelfDisplayProps(brassMat, matteBlackMat, walnutMat);
+    this.buildHangingLanternsAndEdisons(brassMat);
+    this.buildCornerPlantersAndWallArt(brassMat, matteBlackMat, walnutMat);
+    this.buildBackWallBokehAndDust();
+
+    this.envRig = createSecondaryEnvironmentsRig(
+      this.scene,
+      this.smokeTextures[0],
+      this.maxAniso,
+      this.isLowTier,
+      brassMat,
+      walnutMat,
+      matteBlackMat
+    );
+  }
+
+  private freezeStatic(mesh: THREE.Object3D): void {
+    mesh.updateMatrix();
+    mesh.matrixAutoUpdate = false;
+  }
+
+  private buildBarCounterArchitecture(
+    walnutMat: THREE.MeshStandardMaterial,
+    marbleTopMat: THREE.MeshStandardMaterial,
+    brassMat: THREE.MeshStandardMaterial,
+    matteBlackMat: THREE.MeshStandardMaterial
+  ): void {
+    // 1. Polished Dark Marble / Slate Countertop (Top surface strictly at y = 0)
+    const marbleSlab = new THREE.Mesh(new THREE.BoxGeometry(11.4, 0.08, 5.2), marbleTopMat);
+    marbleSlab.position.set(0, -0.04, 0.45);
+    marbleSlab.receiveShadow = true;
+    this.freezeStatic(marbleSlab);
+    this.scene.add(marbleSlab);
+
+    // Beveled Dark Walnut Sub-Apron & Overhang Molding
+    const walnutMolding = new THREE.Mesh(new THREE.BoxGeometry(11.24, 0.09, 5.04), walnutMat);
+    walnutMolding.position.set(0, -0.125, 0.43);
+    this.freezeStatic(walnutMolding);
+    this.scene.add(walnutMolding);
+
+    // Recessed Lower Mahogany Bar Apron Body
+    const apronBody = new THREE.Mesh(new THREE.BoxGeometry(10.8, 0.94, 4.72), walnutMat);
+    apronBody.position.set(0, -0.63, 0.35);
+    this.freezeStatic(apronBody);
+    this.scene.add(apronBody);
+
+    // Brushed Brass Perimeter Bullnose Inlay Rail
+    const frontBrassRail = new THREE.Mesh(new THREE.BoxGeometry(11.44, 0.032, 0.05), brassMat);
+    frontBrassRail.position.set(0, -0.016, 3.05);
+    this.freezeStatic(frontBrassRail);
+    this.scene.add(frontBrassRail);
+
+    const lowerBrassTrim = new THREE.Mesh(new THREE.BoxGeometry(11.26, 0.024, 0.04), brassMat);
+    lowerBrassTrim.position.set(0, -0.165, 2.95);
+    this.freezeStatic(lowerBrassTrim);
+    this.scene.add(lowerBrassTrim);
+
+    // Instanced Vertical Brass Fluting Ribs across Counter Front
+    const fluteCount = 15;
+    const fluteGeo = new THREE.BoxGeometry(0.025, 0.86, 0.03);
+    const fluteInst = new THREE.InstancedMesh(fluteGeo, brassMat, fluteCount);
+    const dummy = new THREE.Object3D();
+    for (let i = 0; i < fluteCount; i++) {
+      const fx = -5.0 + (i / (fluteCount - 1)) * 10.0;
+      dummy.position.set(fx, -0.63, 2.72);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      fluteInst.setMatrixAt(i, dummy.matrix);
+    }
+    fluteInst.instanceMatrix.needsUpdate = true;
+    this.freezeStatic(fluteInst);
+    this.scene.add(fluteInst);
+
+    // Recessed Under-Counter LED Strip (warm amber / electric-violet, themed dynamically)
     this.neonStripMesh = new THREE.Mesh(
-      new THREE.BoxGeometry(10.6, 0.03, 0.04),
+      new THREE.BoxGeometry(10.9, 0.028, 0.045),
       new THREE.MeshBasicMaterial({ color: '#7C3AED' })
     );
-    this.neonStripMesh.position.set(0, -0.22, 2.98);
-    this.neonStripMesh.updateMatrix();
-    this.neonStripMesh.matrixAutoUpdate = false;
+    this.neonStripMesh.position.set(0, -0.185, 2.86);
+    this.freezeStatic(this.neonStripMesh);
     this.scene.add(this.neonStripMesh);
 
-    // Velvet Prep Mat under Central Hookah
+    // Soft Under-Counter Wash Plane casting subtle glow onto the counter front & trim
+    this.underCounterGlowMat = new THREE.MeshBasicMaterial({
+      color: '#7C3AED',
+      transparent: true,
+      opacity: 0.14,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const underWash = new THREE.Mesh(new THREE.PlaneGeometry(11.0, 0.42), this.underCounterGlowMat);
+    underWash.position.set(0, -0.36, 2.75);
+    underWash.rotation.x = -0.22;
+    this.freezeStatic(underWash);
+    this.scene.add(underWash);
+
+    // Recessed Kickplate LED & Slate Lounge Floor (y = -1.10)
+    this.loungeFloorMat = new THREE.MeshStandardMaterial({
+      color: '#0D0C10',
+      roughness: 0.42,
+      metalness: 0.15,
+    });
+    const loungeFloor = new THREE.Mesh(new THREE.PlaneGeometry(24, 16), this.loungeFloorMat);
+    loungeFloor.rotation.x = -Math.PI / 2;
+    loungeFloor.position.set(0, -1.1, 0.2);
+    this.freezeStatic(loungeFloor);
+    this.scene.add(loungeFloor);
+
+    this.kickplateLedMat = new THREE.MeshBasicMaterial({ color: '#D97706' });
+    const kickLed = new THREE.Mesh(new THREE.BoxGeometry(10.7, 0.024, 0.04), this.kickplateLedMat);
+    kickLed.position.set(0, -1.07, 2.73);
+    this.freezeStatic(kickLed);
+    this.scene.add(kickLed);
+
+    const floorGlowPlane = new THREE.Mesh(
+      new THREE.PlaneGeometry(11.4, 1.35),
+      this.underCounterGlowMat
+    );
+    floorGlowPlane.rotation.x = -Math.PI / 2;
+    floorGlowPlane.position.set(0, -1.095, 3.35);
+    this.freezeStatic(floorGlowPlane);
+    this.scene.add(floorGlowPlane);
+
+    // Subtle Brass Corner Bar Footrest / Base Plinths
+    const plinth = new THREE.Mesh(new THREE.BoxGeometry(10.82, 0.07, 4.74), matteBlackMat);
+    plinth.position.set(0, -1.065, 0.35);
+    this.freezeStatic(plinth);
+    this.scene.add(plinth);
+
+    // Velvet Prep Mat under Central Hookah (kept crisp for foreground silhouette)
     const matMesh = new THREE.Mesh(
       new THREE.CylinderGeometry(0.95, 0.98, 0.016, 40),
       new THREE.MeshStandardMaterial({ color: '#141218', roughness: 0.88 })
     );
     matMesh.position.set(0, 0.008, 0);
     matMesh.receiveShadow = true;
-    matMesh.updateMatrix();
-    matMesh.matrixAutoUpdate = false;
+    this.freezeStatic(matMesh);
     this.scene.add(matMesh);
 
-    const matGoldRing = new THREE.Mesh(
-      new THREE.TorusGeometry(0.95, 0.01, 8, 48),
-      trimMat
-    );
+    const matGoldRing = new THREE.Mesh(new THREE.TorusGeometry(0.95, 0.01, 8, 48), brassMat);
     matGoldRing.rotation.x = Math.PI / 2;
     matGoldRing.position.set(0, 0.016, 0);
-    matGoldRing.updateMatrix();
-    matGoldRing.matrixAutoUpdate = false;
+    this.freezeStatic(matGoldRing);
     this.scene.add(matGoldRing);
+  }
 
-    // Background Moorish Majlis Arches
-    const wallMat = new THREE.MeshStandardMaterial({ color: '#120F12', roughness: 0.85 });
-    this.backWallMesh = new THREE.Mesh(new THREE.PlaneGeometry(16, 9), wallMat);
-    this.backWallMesh.position.set(0, 3.2, -3.4);
-    this.backWallMesh.updateMatrix();
-    this.backWallMesh.matrixAutoUpdate = false;
-    this.scene.add(this.backWallMesh);
+  private buildBackBarWallAndShelves(
+    walnutMat: THREE.MeshStandardMaterial,
+    slateSlatMat: THREE.MeshStandardMaterial,
+    brassMat: THREE.MeshStandardMaterial,
+    stoneWallMat: THREE.MeshStandardMaterial
+  ): void {
+    // Architectural Textured Charcoal Stone Feature Wall
+    this.backWallMesh = new THREE.Mesh(new THREE.PlaneGeometry(18, 9.5), stoneWallMat);
+    this.backWallMesh.position.set(0, 3.25, -3.52);
+    this.freezeStatic(this.backWallMesh);
+    this.modernLuxuryBackGroup.add(this.backWallMesh);
 
-    [-3.2, 0, 3.2].forEach((ax) => {
-      const archRing = new THREE.Mesh(
-        new THREE.TorusGeometry(1.3, 0.05, 10, 32, Math.PI),
-        trimMat
-      );
-      archRing.position.set(ax, 2.2, -3.32);
-      archRing.updateMatrix();
-      archRing.matrixAutoUpdate = false;
-      this.scene.add(archRing);
+    // Smoked Obsidian Back-Bar Mirror Panels inside Slim Brass Frames
+    const smokedMirrorMat = new THREE.MeshStandardMaterial({
+      color: '#0A0A0F',
+      metalness: 0.78,
+      roughness: 0.1,
+    });
+    [-2.3, 0, 2.3].forEach((mx) => {
+      const mirrorPane = new THREE.Mesh(new THREE.PlaneGeometry(2.05, 3.65), smokedMirrorMat);
+      mirrorPane.position.set(mx, 2.55, -3.46);
+      this.freezeStatic(mirrorPane);
+      this.modernLuxuryBackGroup.add(mirrorPane);
+
+      // Slim vertical brass dividers framing each mirror bay
+      const frameV1 = new THREE.Mesh(new THREE.BoxGeometry(0.032, 3.74, 0.05), brassMat);
+      frameV1.position.set(mx - 1.04, 2.55, -3.44);
+      this.freezeStatic(frameV1);
+      this.modernLuxuryBackGroup.add(frameV1);
+
+      const frameV2 = new THREE.Mesh(new THREE.BoxGeometry(0.032, 3.74, 0.05), brassMat);
+      frameV2.position.set(mx + 1.04, 2.55, -3.44);
+      this.freezeStatic(frameV2);
+      this.modernLuxuryBackGroup.add(frameV2);
     });
 
-    // Hanging Moroccan Brass Lanterns with Warm Flickering Glow
-    const lanternPositions = [
-      new THREE.Vector3(-2.4, 3.9, -1.3),
-      new THREE.Vector3(2.3, 4.1, -1.4),
-      new THREE.Vector3(-0.9, 4.5, -2.2),
-      new THREE.Vector3(1.1, 4.4, -2.1),
+    // Top & Bottom Horizontal Architectural Brass Moldings
+    const topCornice = new THREE.Mesh(new THREE.BoxGeometry(7.2, 0.06, 0.14), brassMat);
+    topCornice.position.set(0, 4.44, -3.42);
+    this.freezeStatic(topCornice);
+    this.modernLuxuryBackGroup.add(topCornice);
+
+    const lowerDado = new THREE.Mesh(new THREE.BoxGeometry(12.2, 0.05, 0.12), brassMat);
+    lowerDado.position.set(0, 0.72, -3.42);
+    this.freezeStatic(lowerDado);
+    this.modernLuxuryBackGroup.add(lowerDado);
+
+    // Charcoal-Matte Vertical Wood Slat Panels flanking the Mirror Bay (1 InstancedMesh!)
+    const slatsPerSide = 22;
+    const slatGeo = new THREE.BoxGeometry(0.065, 5.2, 0.08);
+    const slatInst = new THREE.InstancedMesh(slatGeo, slateSlatMat, slatsPerSide * 2);
+    const dummy = new THREE.Object3D();
+    let idx = 0;
+    for (let side = -1; side <= 1; side += 2) {
+      for (let s = 0; s < slatsPerSide; s++) {
+        const sx = side * (3.62 + s * 0.115);
+        dummy.position.set(sx, 2.55, -3.44);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        slatInst.setMatrixAt(idx++, dummy.matrix);
+      }
+    }
+    slatInst.instanceMatrix.needsUpdate = true;
+    this.freezeStatic(slatInst);
+    this.modernLuxuryBackGroup.add(slatInst);
+
+    // Subtle Moorish Arch Silhouette Accent Framing the Center Bay
+    const centerArch = new THREE.Mesh(
+      new THREE.TorusGeometry(1.12, 0.035, 10, 36, Math.PI),
+      brassMat
+    );
+    centerArch.position.set(0, 3.85, -3.42);
+    this.freezeStatic(centerArch);
+    this.modernLuxuryBackGroup.add(centerArch);
+
+    // 3-Tier Thick Dark-Wood Floating Shelves with Concealed Warm-Gold Backlit LED Strips
+    this.shelfLedMat = new THREE.MeshBasicMaterial({ color: '#F59E0B' });
+    this.shelfWashMat = new THREE.MeshBasicMaterial({
+      color: '#F59E0B',
+      transparent: true,
+      opacity: 0.11,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+
+    const shelfHeights = [1.56, 2.42, 3.28];
+    const shelfGeo = new THREE.BoxGeometry(6.95, 0.085, 0.56);
+    const shelfTrimGeo = new THREE.BoxGeometry(6.96, 0.018, 0.024);
+    const shelfLedGeo = new THREE.BoxGeometry(6.8, 0.022, 0.025);
+    const shelfWashGeo = new THREE.PlaneGeometry(6.9, 0.52);
+
+    shelfHeights.forEach((sy) => {
+      const shelf = new THREE.Mesh(shelfGeo, walnutMat);
+      shelf.position.set(0, sy, -3.14);
+      this.freezeStatic(shelf);
+      this.modernLuxuryBackGroup.add(shelf);
+
+      // Front brass shelf edge trim
+      const edgeTrim = new THREE.Mesh(shelfTrimGeo, brassMat);
+      edgeTrim.position.set(0, sy, -2.855);
+      this.freezeStatic(edgeTrim);
+      this.modernLuxuryBackGroup.add(edgeTrim);
+
+      // Concealed rear warm-gold LED strip
+      const ledStrip = new THREE.Mesh(shelfLedGeo, this.shelfLedMat!);
+      ledStrip.position.set(0, sy + 0.048, -3.4);
+      this.freezeStatic(ledStrip);
+      this.modernLuxuryBackGroup.add(ledStrip);
+
+      // Soft wall-wash backlight halo above shelf
+      const wash = new THREE.Mesh(shelfWashGeo, this.shelfWashMat!);
+      wash.position.set(0, sy + 0.28, -3.445);
+      this.freezeStatic(wash);
+      this.modernLuxuryBackGroup.add(wash);
+    });
+  }
+
+  private buildShelfDisplayProps(
+    brassMat: THREE.MeshStandardMaterial,
+    matteBlackMat: THREE.MeshStandardMaterial,
+    walnutMat: THREE.MeshStandardMaterial
+  ): void {
+    // Shared materials for shelf props (low draw calls, zero shadow overhead)
+    const crystalGlassMat = new THREE.MeshStandardMaterial({
+      color: '#1E293B',
+      roughness: 0.14,
+      metalness: 0.35,
+      transparent: true,
+      opacity: 0.84,
+    });
+    const glowingCrystalMat = new THREE.MeshStandardMaterial({
+      color: '#312E81',
+      emissive: '#4338CA',
+      emissiveIntensity: 0.65,
+      roughness: 0.18,
+      metalness: 0.25,
+      transparent: true,
+      opacity: 0.88,
+    });
+    this.displayBaseGlowMat = new THREE.MeshBasicMaterial({ color: '#F59E0B' });
+
+    // Shared display hookah geometries
+    const bellBaseGeo = new THREE.LatheGeometry(
+      [
+        new THREE.Vector2(0.0, 0.0),
+        new THREE.Vector2(0.115, 0.0),
+        new THREE.Vector2(0.125, 0.06),
+        new THREE.Vector2(0.08, 0.17),
+        new THREE.Vector2(0.036, 0.25),
+      ],
+      16
+    );
+    const modernBaseGeo = new THREE.CylinderGeometry(0.075, 0.11, 0.23, 16);
+    const stemGeo = new THREE.CylinderGeometry(0.02, 0.026, 0.36, 10);
+    const sleeveGeo = new THREE.CylinderGeometry(0.03, 0.03, 0.24, 12);
+    const trayGeo = new THREE.CylinderGeometry(0.105, 0.065, 0.018, 16);
+    const miniBowlGeo = new THREE.CylinderGeometry(0.042, 0.022, 0.075, 12);
+    const glowRingGeo = new THREE.TorusGeometry(0.095, 0.008, 6, 18);
+
+    // 1. 8 Scaled 3D Display Hookahs arranged neatly across the 3 floating shelves
+    const displayHookahs: Array<{
+      x: number;
+      y: number;
+      z: number;
+      style: 'km-brass' | 'alpha-black' | 'crystal-glow';
+      scale: number;
+    }> = [
+      // Bottom shelf (y = 1.605)
+      { x: -2.85, y: 1.605, z: -3.12, style: 'km-brass', scale: 1.05 },
+      { x: -1.45, y: 1.605, z: -3.15, style: 'crystal-glow', scale: 0.96 },
+      { x: 1.55, y: 1.605, z: -3.14, style: 'alpha-black', scale: 1.0 },
+      { x: 2.9, y: 1.605, z: -3.12, style: 'km-brass', scale: 1.05 },
+      // Middle shelf (y = 2.465)
+      { x: -2.55, y: 2.465, z: -3.14, style: 'alpha-black', scale: 0.96 },
+      { x: 2.45, y: 2.465, z: -3.14, style: 'crystal-glow', scale: 0.98 },
+      // Top shelf (y = 3.325)
+      { x: -1.95, y: 3.325, z: -3.15, style: 'km-brass', scale: 1.02 },
+      { x: 2.05, y: 3.325, z: -3.15, style: 'alpha-black', scale: 0.95 },
     ];
+
+    displayHookahs.forEach((dh) => {
+      const grp = new THREE.Group();
+      grp.position.set(dh.x, dh.y, dh.z);
+      grp.scale.setScalar(dh.scale);
+
+      const baseMat =
+        dh.style === 'crystal-glow' ? glowingCrystalMat : crystalGlassMat;
+      const baseMesh = new THREE.Mesh(
+        dh.style === 'alpha-black' ? modernBaseGeo : bellBaseGeo,
+        baseMat
+      );
+      grp.add(baseMesh);
+
+      if (dh.style === 'crystal-glow') {
+        const ring = new THREE.Mesh(glowRingGeo, this.displayBaseGlowMat!);
+        ring.rotation.x = Math.PI / 2;
+        ring.position.y = 0.025;
+        grp.add(ring);
+      }
+
+      const stemMat = dh.style === 'alpha-black' ? matteBlackMat : brassMat;
+      const stem = new THREE.Mesh(stemGeo, stemMat);
+      stem.position.y = 0.42;
+      grp.add(stem);
+
+      if (dh.style === 'alpha-black') {
+        const sleeve = new THREE.Mesh(sleeveGeo, matteBlackMat);
+        sleeve.position.y = 0.39;
+        grp.add(sleeve);
+      }
+
+      const tray = new THREE.Mesh(trayGeo, brassMat);
+      tray.position.y = 0.57;
+      grp.add(tray);
+
+      const bowl = new THREE.Mesh(
+        miniBowlGeo,
+        dh.style === 'km-brass' ? walnutMat : matteBlackMat
+      );
+      bowl.position.y = 0.63;
+      grp.add(bowl);
+
+      grp.traverse((c) => this.freezeStatic(c));
+      this.freezeStatic(grp);
+      this.modernLuxuryBackGroup.add(grp);
+    });
+
+    // 2. Stacked Luxury Shisha Flavour Tins & Apothecary Jars (InstancedMesh)
+    const tinGeo = new THREE.CylinderGeometry(0.088, 0.088, 0.075, 16);
+    const tinMat = new THREE.MeshStandardMaterial({
+      color: '#FFFFFF',
+      metalness: 0.72,
+      roughness: 0.28,
+    });
+    const tinPlacements: Array<[number, number, number, string]> = [
+      // Bottom shelf cluster (left-center)
+      [-2.18, 1.64, -3.08, '#D97706'],
+      [-2.18, 1.716, -3.08, '#991B1B'],
+      [-2.18, 1.792, -3.08, '#D97706'],
+      [-1.98, 1.64, -3.12, '#065F46'],
+      [-1.98, 1.716, -3.12, '#1E293B'],
+      // Middle shelf clusters
+      [-1.65, 2.5, -3.1, '#991B1B'],
+      [-1.65, 2.576, -3.1, '#D97706'],
+      [-1.44, 2.5, -3.14, '#1E293B'],
+      [1.65, 2.5, -3.1, '#065F46'],
+      [1.65, 2.576, -3.1, '#D97706'],
+      [1.86, 2.5, -3.13, '#7C2D12'],
+      // Top shelf stacks
+      [-2.68, 3.36, -3.1, '#D97706'],
+      [-2.68, 3.436, -3.1, '#991B1B'],
+      [-2.48, 3.36, -3.13, '#065F46'],
+      [2.68, 3.36, -3.1, '#1E293B'],
+      [2.68, 3.436, -3.1, '#D97706'],
+    ];
+
+    const tinInst = new THREE.InstancedMesh(tinGeo, tinMat, tinPlacements.length);
+    const dummy = new THREE.Object3D();
+    const colorTmp = new THREE.Color();
+    tinPlacements.forEach(([x, y, z, hex], i) => {
+      dummy.position.set(x, y, z);
+      dummy.rotation.set(0, i * 0.6, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      tinInst.setMatrixAt(i, dummy.matrix);
+      tinInst.setColorAt(i, colorTmp.set(hex));
+    });
+    tinInst.instanceMatrix.needsUpdate = true;
+    if (tinInst.instanceColor) tinInst.instanceColor.needsUpdate = true;
+    this.freezeStatic(tinInst);
+    this.modernLuxuryBackGroup.add(tinInst);
+
+    // Dark-Amber Molasses Apothecary Jars + Brass Lids (InstancedMesh)
+    const jarGeo = new THREE.CylinderGeometry(0.068, 0.074, 0.19, 14);
+    const jarMat = new THREE.MeshStandardMaterial({
+      color: '#78350F',
+      roughness: 0.16,
+      metalness: 0.15,
+      transparent: true,
+      opacity: 0.9,
+    });
+    const lidGeo = new THREE.CylinderGeometry(0.056, 0.058, 0.032, 12);
+    const jarCoords: Array<[number, number, number]> = [
+      [-0.85, 2.56, -3.12],
+      [-0.66, 2.56, -3.15],
+      [0.82, 2.56, -3.12],
+      [1.02, 2.56, -3.15],
+      [-0.72, 3.42, -3.12],
+      [-0.52, 3.42, -3.14],
+      [0.62, 3.42, -3.12],
+      [0.82, 3.42, -3.14],
+    ];
+    const jarInst = new THREE.InstancedMesh(jarGeo, jarMat, jarCoords.length);
+    const lidInst = new THREE.InstancedMesh(lidGeo, brassMat, jarCoords.length);
+    jarCoords.forEach(([x, y, z], i) => {
+      dummy.position.set(x, y, z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      jarInst.setMatrixAt(i, dummy.matrix);
+
+      dummy.position.set(x, y + 0.105, z);
+      dummy.updateMatrix();
+      lidInst.setMatrixAt(i, dummy.matrix);
+    });
+    jarInst.instanceMatrix.needsUpdate = true;
+    lidInst.instanceMatrix.needsUpdate = true;
+    this.freezeStatic(jarInst);
+    this.freezeStatic(lidInst);
+    this.modernLuxuryBackGroup.add(jarInst, lidInst);
+
+    // 3. Ceramic Chillam Bowls on Brass Stands (InstancedMesh)
+    const ceramicBowlGeo = new THREE.LatheGeometry(
+      [
+        new THREE.Vector2(0.02, 0.0),
+        new THREE.Vector2(0.025, 0.045),
+        new THREE.Vector2(0.062, 0.105),
+        new THREE.Vector2(0.056, 0.115),
+        new THREE.Vector2(0.018, 0.075),
+      ],
+      14
+    );
+    const ceramicMat = new THREE.MeshStandardMaterial({
+      color: '#FFFFFF',
+      roughness: 0.25,
+      metalness: 0.08,
+    });
+    const standGeo = new THREE.CylinderGeometry(0.036, 0.046, 0.032, 12);
+    const bowlStandCoords: Array<[number, number, number, string]> = [
+      [-0.55, 1.605, -3.08, '#9A3412'],
+      [-0.32, 1.605, -3.12, '#0F766E'],
+      [-0.08, 1.605, -3.08, '#1E293B'],
+      [0.24, 1.605, -3.11, '#B45309'],
+      [0.52, 1.605, -3.08, '#7F1D1D'],
+      [-0.14, 2.465, -3.1, '#B45309'],
+      [0.14, 2.465, -3.1, '#1E293B'],
+      [0.42, 2.465, -3.12, '#0F766E'],
+    ];
+    const cBowlInst = new THREE.InstancedMesh(ceramicBowlGeo, ceramicMat, bowlStandCoords.length);
+    const cStandInst = new THREE.InstancedMesh(standGeo, brassMat, bowlStandCoords.length);
+    bowlStandCoords.forEach(([x, y, z, hex], i) => {
+      dummy.position.set(x, y + 0.016, z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      cStandInst.setMatrixAt(i, dummy.matrix);
+
+      dummy.position.set(x, y + 0.032, z);
+      dummy.updateMatrix();
+      cBowlInst.setMatrixAt(i, dummy.matrix);
+      cBowlInst.setColorAt(i, colorTmp.set(hex));
+    });
+    cStandInst.instanceMatrix.needsUpdate = true;
+    cBowlInst.instanceMatrix.needsUpdate = true;
+    if (cBowlInst.instanceColor) cBowlInst.instanceColor.needsUpdate = true;
+    this.freezeStatic(cStandInst);
+    this.freezeStatic(cBowlInst);
+    this.modernLuxuryBackGroup.add(cStandInst, cBowlInst);
+
+    // 4. Moroccan Brass Teapots & Glass Tea Cups
+    const teapotBodyGeo = new THREE.LatheGeometry(
+      [
+        new THREE.Vector2(0.0, 0.0),
+        new THREE.Vector2(0.08, 0.0),
+        new THREE.Vector2(0.115, 0.075),
+        new THREE.Vector2(0.075, 0.155),
+        new THREE.Vector2(0.052, 0.18),
+        new THREE.Vector2(0.065, 0.21),
+        new THREE.Vector2(0.015, 0.265),
+      ],
+      16
+    );
+    const teaGlassMat = new THREE.MeshStandardMaterial({
+      color: '#F59E0B',
+      emissive: '#92400E',
+      emissiveIntensity: 0.35,
+      roughness: 0.14,
+      transparent: true,
+      opacity: 0.85,
+    });
+    const teaCupGeo = new THREE.CylinderGeometry(0.028, 0.021, 0.068, 10);
+    const servingTrayGeo = new THREE.CylinderGeometry(0.21, 0.19, 0.014, 18);
+
+    [
+      { x: 0.96, y: 1.605, z: -3.08, rotY: -0.35 },
+      { x: -0.1, y: 3.325, z: -3.1, rotY: 0.3 },
+    ].forEach((tp) => {
+      const teaSet = new THREE.Group();
+      teaSet.position.set(tp.x, tp.y, tp.z);
+      teaSet.rotation.y = tp.rotY;
+
+      const tray = new THREE.Mesh(servingTrayGeo, brassMat);
+      tray.position.y = 0.007;
+      teaSet.add(tray);
+
+      const pot = new THREE.Mesh(teapotBodyGeo, brassMat);
+      pot.position.set(-0.04, 0.014, 0);
+      teaSet.add(pot);
+
+      const spout = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.008, 0.018, 0.14, 8),
+        brassMat
+      );
+      spout.position.set(0.075, 0.125, 0);
+      spout.rotation.z = -0.68;
+      teaSet.add(spout);
+
+      const handle = new THREE.Mesh(
+        new THREE.TorusGeometry(0.048, 0.008, 6, 14, Math.PI),
+        brassMat
+      );
+      handle.position.set(-0.125, 0.115, 0);
+      handle.rotation.z = Math.PI / 2;
+      teaSet.add(handle);
+
+      [
+        [0.09, 0.048, 0.08],
+        [0.12, 0.048, -0.05],
+      ].forEach(([cx, cy, cz]) => {
+        const cup = new THREE.Mesh(teaCupGeo, teaGlassMat);
+        cup.position.set(cx, cy, cz);
+        teaSet.add(cup);
+      });
+
+      teaSet.traverse((c) => this.freezeStatic(c));
+      this.freezeStatic(teaSet);
+      this.modernLuxuryBackGroup.add(teaSet);
+    });
+
+    // 5. Coiled Braided Leather Hoses Hanging on Brass Wall Hooks
+    const leatherMat = new THREE.MeshStandardMaterial({
+      color: '#3B2314',
+      roughness: 0.74,
+      metalness: 0.08,
+    });
+    const hoseLoopGeo = new THREE.TorusGeometry(0.16, 0.022, 8, 22);
+    const hoseTipGeo = new THREE.CylinderGeometry(0.014, 0.02, 0.24, 10);
+    const hookPegGeo = new THREE.CylinderGeometry(0.016, 0.016, 0.08, 8);
+
+    [
+      { x: -3.52, y: 2.65, z: -3.32 },
+      { x: -3.52, y: 1.95, z: -3.32 },
+      { x: 3.52, y: 2.65, z: -3.32 },
+      { x: 3.52, y: 1.95, z: -3.32 },
+    ].forEach((hk, i) => {
+      const hoseGrp = new THREE.Group();
+      hoseGrp.position.set(hk.x, hk.y, hk.z);
+
+      const peg = new THREE.Mesh(hookPegGeo, brassMat);
+      peg.rotation.x = Math.PI / 2;
+      hoseGrp.add(peg);
+
+      const coil1 = new THREE.Mesh(hoseLoopGeo, leatherMat);
+      coil1.position.set(0, -0.15, 0.025);
+      hoseGrp.add(coil1);
+
+      const coil2 = new THREE.Mesh(hoseLoopGeo, leatherMat);
+      coil2.position.set(0.015, -0.16, 0.05);
+      coil2.rotation.y = 0.08;
+      hoseGrp.add(coil2);
+
+      const tip = new THREE.Mesh(hoseTipGeo, brassMat);
+      tip.position.set(i % 2 === 0 ? 0.14 : -0.14, -0.22, 0.04);
+      tip.rotation.z = i % 2 === 0 ? -0.15 : 0.15;
+      hoseGrp.add(tip);
+
+      hoseGrp.traverse((c) => this.freezeStatic(c));
+      this.freezeStatic(hoseGrp);
+      this.modernLuxuryBackGroup.add(hoseGrp);
+    });
+  }
+
+  private buildHangingLanternsAndEdisons(brassMat: THREE.MeshStandardMaterial): void {
+    // 4 Ornate Pierced-Brass Moroccan Lanterns with Flickering Warm PointLights
+    const lanternPositions = [
+      new THREE.Vector3(-2.55, 3.88, -1.45),
+      new THREE.Vector3(2.45, 4.02, -1.52),
+      new THREE.Vector3(-0.85, 4.42, -2.25),
+      new THREE.Vector3(1.05, 4.35, -2.18),
+    ];
+
+    const chainGeo = new THREE.CylinderGeometry(0.011, 0.011, 1.5, 6);
+    const bodyGeo = new THREE.CylinderGeometry(0.17, 0.135, 0.42, 6);
+    const filigreeRingGeo = new THREE.TorusGeometry(0.165, 0.014, 6, 6);
+    const capGeo = new THREE.ConeGeometry(0.21, 0.22, 6);
+    const tailGeo = new THREE.ConeGeometry(0.11, 0.14, 6);
+    const beamGeo = new THREE.ConeGeometry(1.1, 3.1, 18, 1, true);
 
     lanternPositions.forEach((pos, idx) => {
       const lGroup = new THREE.Group();
       lGroup.position.copy(pos);
 
-      const chain = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.012, 0.012, 1.4, 6),
-        trimMat
-      );
-      chain.position.y = 0.7;
+      const chain = new THREE.Mesh(chainGeo, brassMat);
+      chain.position.y = 0.72;
       lGroup.add(chain);
 
       const bodyMat = new THREE.MeshStandardMaterial({
         color: '#F59E0B',
         emissive: '#D97706',
-        emissiveIntensity: 1.5,
-        roughness: 0.3,
+        emissiveIntensity: 1.55,
+        roughness: 0.28,
         transparent: true,
-        opacity: 0.88,
+        opacity: 0.9,
       });
-      const body = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.18, 0.14, 0.42, 6),
-        bodyMat
-      );
+      const body = new THREE.Mesh(bodyGeo, bodyMat);
       lGroup.add(body);
 
-      const cap = new THREE.Mesh(new THREE.ConeGeometry(0.21, 0.22, 6), trimMat);
+      // Pierced-brass filigree frame bands
+      [-0.14, 0, 0.14].forEach((ry) => {
+        const band = new THREE.Mesh(filigreeRingGeo, brassMat);
+        band.rotation.x = Math.PI / 2;
+        band.position.y = ry;
+        lGroup.add(band);
+      });
+
+      const cap = new THREE.Mesh(capGeo, brassMat);
       cap.position.y = 0.31;
       lGroup.add(cap);
+
+      const tail = new THREE.Mesh(tailGeo, brassMat);
+      tail.rotation.x = Math.PI;
+      tail.position.y = -0.27;
+      lGroup.add(tail);
 
       const beamMat = new THREE.MeshBasicMaterial({
         color: '#F59E0B',
         transparent: true,
-        opacity: 0.035,
-        side: THREE.DoubleSide,
+        opacity: 0.032,
+        side: THREE.FrontSide,
         depthWrite: false,
       });
-      const beam = new THREE.Mesh(
-        new THREE.ConeGeometry(1.1, 3.2, 18, 1, true),
-        beamMat
-      );
-      beam.position.y = -1.65;
+      const beam = new THREE.Mesh(beamGeo, beamMat);
+      beam.position.y = -1.62;
+      beam.visible = this.effectTier !== 'low';
       lGroup.add(beam);
 
-      const light = new THREE.PointLight('#F59E0B', 1.4, 6.5);
-      light.position.set(0, -0.1, 0);
-      lGroup.add(light);
-
-      this.scene.add(lGroup);
-      this.lanterns.push({ group: lGroup, bodyMat, beamMat, light, phase: idx * 1.7 });
+      this.lanternsGroup.add(lGroup);
+      this.lanterns.push({ group: lGroup, bodyMat, beam, beamMat, phase: idx * 1.7 });
     });
+
+    // Single shared warm PointLight for all 4 hanging lanterns (eliminates 3 extra per-pixel lights)
+    this.lanternMainLight = new THREE.PointLight('#F59E0B', 1.45, 9.5);
+    this.lanternMainLight.position.set(0, 3.85, -1.85);
+    this.lanternMainLight.visible = this.effectTier !== 'low';
+    this.lanternsGroup.add(this.lanternMainLight);
+
+    // 3 Staggered Warm Edison Glass Globe Pendants (7 total hanging fixtures, 0 extra PointLights)
+    const edisonPositions = [
+      new THREE.Vector3(-1.55, 3.72, -1.95),
+      new THREE.Vector3(1.65, 3.85, -1.92),
+      new THREE.Vector3(-3.35, 3.55, -2.08),
+    ];
+    const edisonCordGeo = new THREE.CylinderGeometry(0.008, 0.008, 1.7, 6);
+    const edisonSocketGeo = new THREE.CylinderGeometry(0.035, 0.042, 0.09, 10);
+    const edisonGlassGeo = new THREE.SphereGeometry(0.115, 16, 12);
+    const edisonFilamentGeo = new THREE.CylinderGeometry(0.012, 0.012, 0.09, 6);
+    const edisonGlassMat = new THREE.MeshStandardMaterial({
+      color: '#FDE68A',
+      roughness: 0.1,
+      metalness: 0.1,
+      transparent: true,
+      opacity: 0.36,
+    });
+
+    edisonPositions.forEach((pos, idx) => {
+      const eGroup = new THREE.Group();
+      eGroup.position.copy(pos);
+
+      const cord = new THREE.Mesh(edisonCordGeo, brassMat);
+      cord.position.y = 0.88;
+      eGroup.add(cord);
+
+      const socket = new THREE.Mesh(edisonSocketGeo, brassMat);
+      socket.position.y = 0.12;
+      eGroup.add(socket);
+
+      const glass = new THREE.Mesh(edisonGlassGeo, edisonGlassMat);
+      eGroup.add(glass);
+
+      const filamentMat = new THREE.MeshBasicMaterial({ color: '#FBBF24' });
+      const filament = new THREE.Mesh(edisonFilamentGeo, filamentMat);
+      eGroup.add(filament);
+
+      const haloMat = new THREE.SpriteMaterial({
+        map: this.bokehTex!,
+        color: '#F59E0B',
+        transparent: true,
+        opacity: 0.45,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const halo = new THREE.Sprite(haloMat);
+      halo.scale.set(0.62, 0.62, 1);
+      eGroup.add(halo);
+
+      this.edisonPendantsGroup.add(eGroup);
+      this.edisonPendants.push({
+        group: eGroup,
+        filamentMat,
+        haloMat,
+        phase: idx * 2.1 + 0.9,
+      });
+    });
+  }
+
+  private buildCornerPlantersAndWallArt(
+    brassMat: THREE.MeshStandardMaterial,
+    matteBlackMat: THREE.MeshStandardMaterial,
+    walnutMat: THREE.MeshStandardMaterial
+  ): void {
+    // Lush Monstera / Palm Planters Flanking Both Sides of the Lounge Bar
+    const potGeo = new THREE.CylinderGeometry(0.38, 0.28, 0.62, 18);
+    const potRimGeo = new THREE.TorusGeometry(0.38, 0.02, 8, 22);
+    const frondGeo = new THREE.ConeGeometry(0.14, 0.85, 5);
+    frondGeo.scale(1.0, 1.0, 0.18);
+    frondGeo.translate(0, 0.42, 0);
+
+    const frondMat = new THREE.MeshStandardMaterial({
+      color: '#114232',
+      roughness: 0.52,
+      metalness: 0.06,
+    });
+
+    const planterCoords: Array<[number, number, number]> = [
+      [-4.65, 0.0, -2.05],
+      [4.65, 0.0, -2.05],
+    ];
+    const frondsPerPot = 14;
+    const frondInst = new THREE.InstancedMesh(
+      frondGeo,
+      frondMat,
+      planterCoords.length * frondsPerPot
+    );
+    const dummy = new THREE.Object3D();
+    let frondIdx = 0;
+
+    planterCoords.forEach(([px, py, pz]) => {
+      const pot = new THREE.Mesh(potGeo, matteBlackMat);
+      pot.position.set(px, py + 0.31, pz);
+      this.freezeStatic(pot);
+      this.modernLuxuryBackGroup.add(pot);
+
+      const rim = new THREE.Mesh(potRimGeo, brassMat);
+      rim.rotation.x = Math.PI / 2;
+      rim.position.set(px, py + 0.61, pz);
+      this.freezeStatic(rim);
+      this.modernLuxuryBackGroup.add(rim);
+
+      for (let f = 0; f < frondsPerPot; f++) {
+        const ring = f < 6 ? 0 : 1;
+        const angle = (f / (ring === 0 ? 6 : 8)) * Math.PI * 2 + ring * 0.4;
+        const tilt = ring === 0 ? 0.38 : 0.72;
+        const scale = ring === 0 ? 1.05 : 0.92 + (f % 3) * 0.14;
+        dummy.position.set(px, py + 0.56, pz);
+        dummy.rotation.set(0, angle, tilt);
+        dummy.scale.set(scale, scale, scale);
+        dummy.updateMatrix();
+        frondInst.setMatrixAt(frondIdx++, dummy.matrix);
+      }
+    });
+    frondInst.instanceMatrix.needsUpdate = true;
+    this.freezeStatic(frondInst);
+    this.modernLuxuryBackGroup.add(frondInst);
+
+    // Framed Minimalist Neon / Gold Lounge Emblems on Angled Side Walls
+    this.wallEmblemLedMat = new THREE.MeshBasicMaterial({ color: '#F59E0B' });
+    const frameBackGeo = new THREE.BoxGeometry(1.18, 1.48, 0.05);
+    const frameTopGeo = new THREE.BoxGeometry(1.24, 0.045, 0.08);
+    const frameSideGeo = new THREE.BoxGeometry(0.045, 1.54, 0.08);
+    const emblemOuterGeo = new THREE.TorusGeometry(0.32, 0.018, 8, 32);
+    const emblemInnerGeo = new THREE.TorusGeometry(0.18, 0.014, 6, 4);
+
+    [
+      { x: -5.35, y: 2.35, z: -1.75, rotY: 0.42 },
+      { x: 5.35, y: 2.35, z: -1.75, rotY: -0.42 },
+    ].forEach((art) => {
+      const artGrp = new THREE.Group();
+      artGrp.position.set(art.x, art.y, art.z);
+      artGrp.rotation.y = art.rotY;
+
+      const back = new THREE.Mesh(frameBackGeo, walnutMat);
+      artGrp.add(back);
+
+      const topBar = new THREE.Mesh(frameTopGeo, brassMat);
+      topBar.position.set(0, 0.75, 0.02);
+      const botBar = new THREE.Mesh(frameTopGeo, brassMat);
+      botBar.position.set(0, -0.75, 0.02);
+      const leftBar = new THREE.Mesh(frameSideGeo, brassMat);
+      leftBar.position.set(-0.6, 0, 0.02);
+      const rightBar = new THREE.Mesh(frameSideGeo, brassMat);
+      rightBar.position.set(0.6, 0, 0.02);
+      artGrp.add(topBar, botBar, leftBar, rightBar);
+
+      const outerNeon = new THREE.Mesh(emblemOuterGeo, this.wallEmblemLedMat!);
+      outerNeon.position.z = 0.04;
+      artGrp.add(outerNeon);
+
+      const innerDiamond = new THREE.Mesh(emblemInnerGeo, this.wallEmblemLedMat!);
+      innerDiamond.position.z = 0.045;
+      artGrp.add(innerDiamond);
+
+      artGrp.traverse((c) => this.freezeStatic(c));
+      this.freezeStatic(artGrp);
+      this.modernLuxuryBackGroup.add(artGrp);
+    });
+  }
+
+  private buildBackWallBokehAndDust(): void {
+    // Soft Distant Warm Light Orbs / Bokeh Reflections across Smoked Back-Wall Mirrors
+    const bokehCount = this.isLowTier ? 10 : 18;
+    for (let i = 0; i < bokehCount; i++) {
+      const baseOpacity = 0.14 + Math.random() * 0.18;
+      const mat = new THREE.SpriteMaterial({
+        map: this.bokehTex!,
+        color: '#F59E0B',
+        transparent: true,
+        opacity: baseOpacity,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const sprite = new THREE.Sprite(mat);
+      const bx = (Math.random() - 0.5) * 6.4;
+      const by = 1.35 + Math.random() * 2.75;
+      const bz = -3.38 + Math.random() * 0.06;
+      const s = 0.24 + Math.random() * 0.42;
+      sprite.position.set(bx, by, bz);
+      sprite.scale.set(s, s, 1);
+      this.modernLuxuryBackGroup.add(sprite);
+      this.bokehSprites.push({
+        sprite,
+        mat,
+        baseOpacity,
+        phase: Math.random() * Math.PI * 2,
+        baseY: by,
+      });
+    }
 
     // Floating Atmospheric Dust Motes
     const dustCount = this.isLowTier ? 70 : 120;
@@ -631,7 +1529,13 @@ export class HookahLoungeEngine {
     });
     BOWLS.forEach((bSpec, i) => {
       const ang = (i / BOWLS.length) * Math.PI * 2;
-      const { group: bGroup } = buildBowlMesh(bSpec, this.isSoftwareGl, this.isLowTier);
+      const { group: bGroup } = buildBowlMesh(bSpec, this.isSoftwareGl, true, this.maxAniso, false);
+      bGroup.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.castShadow = false;
+          obj.receiveShadow = false;
+        }
+      });
       bGroup.scale.setScalar(0.68);
       bGroup.position.set(Math.cos(ang) * trayRadius, 0, Math.sin(ang) * trayRadius);
       bGroup.userData = { trayBowlId: bSpec.id };
@@ -772,10 +1676,10 @@ export class HookahLoungeEngine {
   }
 
   private initSmokePool(): void {
-    const count = this.isLowTier ? 120 : 180;
+    const count = this.effectTier === 'low' ? 80 : this.effectTier === 'medium' ? 110 : 140;
     for (let i = 0; i < count; i++) {
       const mat = new THREE.SpriteMaterial({
-        map: this.smokeTex,
+        map: this.smokeTextures[i % this.smokeTextures.length],
         color: 0xffffff,
         transparent: true,
         opacity: 0,
@@ -795,6 +1699,8 @@ export class HookahLoungeEngine {
         sideDrift: 0,
         baseScale: 0.35,
         growRate: 0.85,
+        aspect: 1.0,
+        rotSpeed: 0.2,
         life: 0,
         maxLife: 2.0,
         opacityFactor: 1.0,
@@ -931,14 +1837,27 @@ export class HookahLoungeEngine {
       if (this.neonStripMesh) {
         (this.neonStripMesh.material as THREE.MeshBasicMaterial).color.set('#06B6D4');
       }
+      this.underCounterGlowMat?.color.set('#06B6D4');
+      this.kickplateLedMat?.color.set('#7C3AED');
+      this.shelfLedMat?.color.set('#22D3EE');
+      this.shelfWashMat?.color.set('#06B6D4');
+      this.displayBaseGlowMat?.color.set('#22D3EE');
+      this.wallEmblemLedMat?.color.set('#06B6D4');
       if (this.backWallMesh) {
-        (this.backWallMesh.material as THREE.MeshStandardMaterial).color.set('#080916');
+        (this.backWallMesh.material as THREE.MeshStandardMaterial).color.set('#8B95B8');
       }
       this.lanterns.forEach((l) => {
         l.bodyMat.color.set('#A855F7');
         l.bodyMat.emissive.set('#7C3AED');
         l.beamMat.color.set('#38BDF8');
-        l.light.color.set('#A855F7');
+      });
+      this.lanternMainLight?.color.set('#A855F7');
+      this.edisonPendants.forEach((e) => {
+        e.filamentMat.color.set('#67E8F9');
+        e.haloMat.color.set('#22D3EE');
+      });
+      this.bokehSprites.forEach((b, i) => {
+        b.mat.color.set(i % 2 === 0 ? '#22D3EE' : '#A855F7');
       });
       if (this.dustPoints) {
         (this.dustPoints.material as THREE.PointsMaterial).color.set('#67E8F9');
@@ -950,23 +1869,36 @@ export class HookahLoungeEngine {
       this.hemiLight?.groundColor.set('#27160F');
       if (this.keyLight) {
         this.keyLight.color.set('#FDBA74');
-        this.keyLight.intensity = 1.5;
+        this.keyLight.intensity = 1.55;
       }
       if (this.rimLight) {
         this.rimLight.color.set('#EA580C');
         this.rimLight.intensity = 0.85;
       }
       if (this.neonStripMesh) {
-        (this.neonStripMesh.material as THREE.MeshBasicMaterial).color.set('#92400E');
+        (this.neonStripMesh.material as THREE.MeshBasicMaterial).color.set('#D97706');
       }
+      this.underCounterGlowMat?.color.set('#EA580C');
+      this.kickplateLedMat?.color.set('#B45309');
+      this.shelfLedMat?.color.set('#FB923C');
+      this.shelfWashMat?.color.set('#EA580C');
+      this.displayBaseGlowMat?.color.set('#FB923C');
+      this.wallEmblemLedMat?.color.set('#FB923C');
       if (this.backWallMesh) {
-        (this.backWallMesh.material as THREE.MeshStandardMaterial).color.set('#070B19');
+        (this.backWallMesh.material as THREE.MeshStandardMaterial).color.set('#A6968E');
       }
       this.lanterns.forEach((l) => {
         l.bodyMat.color.set('#FB923C');
         l.bodyMat.emissive.set('#EA580C');
         l.beamMat.color.set('#FDBA74');
-        l.light.color.set('#FB923C');
+      });
+      this.lanternMainLight?.color.set('#FB923C');
+      this.edisonPendants.forEach((e) => {
+        e.filamentMat.color.set('#FDBA74');
+        e.haloMat.color.set('#EA580C');
+      });
+      this.bokehSprites.forEach((b) => {
+        b.mat.color.set('#FDBA74');
       });
       if (this.dustPoints) {
         (this.dustPoints.material as THREE.PointsMaterial).color.set('#FDBA74');
@@ -979,7 +1911,7 @@ export class HookahLoungeEngine {
       this.hemiLight?.groundColor.set('#291711');
       if (this.keyLight) {
         this.keyLight.color.set('#FDE68A');
-        this.keyLight.intensity = 1.85;
+        this.keyLight.intensity = 1.88;
       }
       if (this.rimLight) {
         this.rimLight.color.set('#8B5CF6');
@@ -988,14 +1920,27 @@ export class HookahLoungeEngine {
       if (this.neonStripMesh) {
         (this.neonStripMesh.material as THREE.MeshBasicMaterial).color.set('#7C3AED');
       }
+      this.underCounterGlowMat?.color.set('#7C3AED');
+      this.kickplateLedMat?.color.set('#D97706');
+      this.shelfLedMat?.color.set('#F59E0B');
+      this.shelfWashMat?.color.set('#F59E0B');
+      this.displayBaseGlowMat?.color.set('#F59E0B');
+      this.wallEmblemLedMat?.color.set('#F59E0B');
       if (this.backWallMesh) {
-        (this.backWallMesh.material as THREE.MeshStandardMaterial).color.set('#120F12');
+        (this.backWallMesh.material as THREE.MeshStandardMaterial).color.set('#D4D0DC');
       }
       this.lanterns.forEach((l) => {
         l.bodyMat.color.set('#F59E0B');
         l.bodyMat.emissive.set('#D97706');
         l.beamMat.color.set('#F59E0B');
-        l.light.color.set('#F59E0B');
+      });
+      this.lanternMainLight?.color.set('#F59E0B');
+      this.edisonPendants.forEach((e) => {
+        e.filamentMat.color.set('#FBBF24');
+        e.haloMat.color.set('#F59E0B');
+      });
+      this.bokehSprites.forEach((b, i) => {
+        b.mat.color.set(i % 4 === 0 ? '#A855F7' : '#F59E0B');
       });
       if (this.dustPoints) {
         (this.dustPoints.material as THREE.PointsMaterial).color.set('#FDE68A');
@@ -1003,27 +1948,128 @@ export class HookahLoungeEngine {
     }
   }
 
+  private applyEnvironmentAndAtmosphere(
+    theme: LoungeThemeId,
+    env: LoungeEnvironmentId,
+    timeOfDay: TimeOfDayId,
+    hazeDensity: number
+  ): void {
+    this.currentTheme = theme;
+    this.currentEnvironment = env;
+    this.currentTimeOfDay = timeOfDay;
+
+    this.modernLuxuryBackGroup.visible = env === 'modern-luxury';
+    this.edisonPendantsGroup.visible = env === 'modern-luxury';
+    this.lanternsGroup.visible = env !== 'city-rooftop';
+    if (this.lanternMainLight) {
+      this.lanternMainLight.visible = this.lanternsGroup.visible && this.effectTier !== 'low';
+    }
+    this.envRig?.setEnvironment(env);
+
+    this.applyLoungeTheme(theme);
+
+    // Coordinate Time of Day + Haze Fog over Base Theme
+    const hazeFrac = THREE.MathUtils.clamp(hazeDensity / 100, 0, 1);
+    const fog = this.scene.fog as THREE.FogExp2;
+    fog.density = 0.028 + hazeFrac * 0.058;
+
+    if (timeOfDay === 'sunset') {
+      (this.scene.background as THREE.Color).set(env === 'city-rooftop' ? '#2B1620' : '#160D12');
+      fog.color.set('#2B1618');
+      this.hemiLight?.color.set('#FDBA74');
+      this.hemiLight?.groundColor.set('#3A1A14');
+      if (this.keyLight) {
+        this.keyLight.color.set('#FB923C');
+        this.keyLight.intensity = 2.05;
+        this.keyLight.position.set(5.2, 3.8, 3.6);
+      }
+      if (this.rimLight) {
+        this.rimLight.color.set('#C084FC');
+        this.rimLight.intensity = 1.15;
+      }
+    } else if (timeOfDay === 'sunrise') {
+      (this.scene.background as THREE.Color).set(env === 'city-rooftop' ? '#1E2540' : '#12131E');
+      fog.color.set('#22243A');
+      this.hemiLight?.color.set('#FDE68A');
+      this.hemiLight?.groundColor.set('#291D2B');
+      if (this.keyLight) {
+        this.keyLight.color.set('#FCD34D');
+        this.keyLight.intensity = 2.1;
+        this.keyLight.position.set(-4.8, 4.2, 4.0);
+      }
+    } else if (timeOfDay === 'day') {
+      (this.scene.background as THREE.Color).set(env === 'city-rooftop' ? '#3B6CB8' : '#181A22');
+      fog.color.set(env === 'city-rooftop' ? '#6088C2' : '#1D202A');
+      this.hemiLight?.color.set('#E0F2FE');
+      this.hemiLight?.groundColor.set('#3F3128');
+      if (this.keyLight) {
+        this.keyLight.color.set('#FFFBEB');
+        this.keyLight.intensity = 2.35;
+        this.keyLight.position.set(3.2, 7.2, 4.5);
+      }
+    } else if (this.keyLight) {
+      this.keyLight.position.set(3.5, 6.2, 4.2);
+    }
+
+    if (this.starPoints) {
+      this.starPoints.visible =
+        timeOfDay === 'night' && (theme === 'candlelight-rooftop' || env === 'city-rooftop');
+    }
+    this.shadowDirty = true;
+  }
+
   public syncState(next: HookahSessionState): void {
     const prevStage = this.state.stage;
     const prevHookah = this.state.selectedHookahId;
+    const prevCameraMode = this.state.cameraMode;
+    const prevIce = this.state.iceCubesAdded;
+    const prevMint = this.state.mintLemonAdded;
+    const prevTint = this.state.waterTint;
+    const prevWater = this.state.waterFilled;
+    const prevHaze = this.state.hazeDensity;
     this.state = next;
 
-    // Apply lounge theme if changed or uninitialized
-    if (this.currentTheme !== next.loungeTheme) {
-      this.applyLoungeTheme(next.loungeTheme);
+    // Apply lounge theme, 3D venue environment, time of day & haze
+    if (
+      this.currentTheme !== next.loungeTheme ||
+      this.currentEnvironment !== next.loungeEnvironment ||
+      this.currentTimeOfDay !== next.timeOfDay ||
+      prevHaze !== next.hazeDensity
+    ) {
+      this.applyEnvironmentAndAtmosphere(
+        next.loungeTheme,
+        next.loungeEnvironment,
+        next.timeOfDay,
+        next.hazeDensity
+      );
     }
 
-    // Rebuild hookah only when model changes
-    if (this.currentHookahId !== next.selectedHookahId) {
-      this.rebuildHookah(next.selectedHookahId);
+    const customKey = `${next.customization.stemFinish}:${next.customization.hoseStyle}:${next.customization.mouthpieceFinish}`;
+    // Rebuild hookah only when model or workshop customization changes
+    if (this.currentHookahId !== next.selectedHookahId || this.currentCustomizationKey !== customKey) {
+      this.currentCustomizationKey = customKey;
+      this.rebuildHookah(next.selectedHookahId, next.customization);
       if (prevHookah !== next.selectedHookahId) {
         this.waterFillAnim = 0.05;
+        this.triggerWaterSplash(0.88);
       }
+    }
+
+    if (
+      prevIce !== next.iceCubesAdded ||
+      prevMint !== next.mintLemonAdded ||
+      prevTint !== next.waterTint ||
+      (!prevWater && next.waterFilled)
+    ) {
+      this.triggerWaterSplash(0.75);
     }
 
     // Update vase infusions (Ice, Mint & Lemon, RGB LED Puck, Water Tint)
     this.iceGroup.visible = next.iceCubesAdded && next.waterFilled;
     this.botanicalsGroup.visible = next.mintLemonAdded && next.waterFilled;
+    if (this.hookahRefs) {
+      this.hookahRefs.bubblesGroup.visible = next.waterFilled;
+    }
 
     const ledOpt = VASE_LED_OPTIONS.find((o) => o.id === next.ledPuckColor);
     const ledOn = next.ledPuckColor !== 'none' && Boolean(ledOpt);
@@ -1031,11 +2077,16 @@ export class HookahLoungeEngine {
     if (ledOn && ledOpt) {
       this.ledPuckRingMat?.color.set(ledOpt.hex);
       if (this.ledPuckLight) {
+        this.ledPuckLight.visible = true;
         this.ledPuckLight.color.set(ledOpt.hex);
         this.ledPuckLight.intensity = 2.4;
       }
     } else if (this.ledPuckLight) {
+      this.ledPuckLight.visible = false;
       this.ledPuckLight.intensity = 0;
+    }
+    if (this.hookahRefs?.ledLight) {
+      this.hookahRefs.ledLight.visible = this.effectTier !== 'low' && !ledOn;
     }
 
     if (this.hookahRefs) {
@@ -1096,8 +2147,10 @@ export class HookahLoungeEngine {
       this.shadowDirty = true;
     }
 
-    // Update camera choreography on stage change
-    if (prevStage !== next.stage || !this.currentHookahId) {
+    // Update camera choreography on stage or cameraMode change
+    if (prevStage !== next.stage || prevCameraMode !== next.cameraMode || !this.currentHookahId) {
+      this.activeInspectView = 'full';
+      this.callbacks.onInspectViewChange?.('full');
       this.setCameraForStage(next.stage);
       this.shadowDirty = true;
     }
@@ -1167,7 +2220,10 @@ export class HookahLoungeEngine {
     });
   }
 
-  private rebuildHookah(hookahId: HookahId): void {
+  private rebuildHookah(
+    hookahId: HookahId,
+    customization?: HookahSessionState['customization']
+  ): void {
     this.ensureInfusionResources();
 
     // Detach persistent containers before disposing replaced hookah meshes
@@ -1184,7 +2240,22 @@ export class HookahLoungeEngine {
 
     const spec = HOOKAHS.find((h) => h.id === hookahId) ?? HOOKAHS[0];
     this.currentHookahId = spec.id;
-    this.hookahRefs = buildHookahMesh(spec, this.isSoftwareGl, true, this.isLowTier);
+    HOSE_FLEX_UNIFORM.value.set(0, 0, 0);
+    this.calmBubblesZeroed = false;
+    this.hookahRefs = buildHookahMesh(
+      spec,
+      this.isSoftwareGl,
+      true,
+      this.isLowTier,
+      this.maxAniso,
+      customization,
+      false,
+      this.allowAnisotropy
+    );
+    if (this.hookahRefs.ledLight) {
+      const ledOn = this.state.ledPuckColor !== 'none';
+      this.hookahRefs.ledLight.visible = this.effectTier !== 'low' && !ledOn;
+    }
     this.bowlMountY = this.hookahRefs.bowlMountY;
     this.shadowDirty = true;
 
@@ -1271,7 +2342,13 @@ export class HookahLoungeEngine {
 
     const spec = BOWLS.find((b) => b.id === bowlId) ?? BOWLS[0];
     this.currentBowlId = spec.id;
-    const { group, tobaccoBedY, foilY } = buildBowlMesh(spec, this.isSoftwareGl, this.isLowTier);
+    const { group, tobaccoBedY, foilY } = buildBowlMesh(
+      spec,
+      this.isSoftwareGl,
+      this.isLowTier,
+      this.maxAniso,
+      false
+    );
     this.bowlTobaccoBedY = tobaccoBedY;
     this.bowlFoilY = foilY;
     this.bowlSnapOffset = 0.35;
@@ -1326,6 +2403,7 @@ export class HookahLoungeEngine {
 
     for (let i = 1; i <= spec.pieceCount; i++) {
       const { mesh, material } = buildCoalPieceMesh(spec);
+      mesh.userData = { coalId: i };
       this.scene.add(mesh);
       this.coalMeshes.push({ id: i, mesh, material });
     }
@@ -1375,8 +2453,85 @@ export class HookahLoungeEngine {
     }
   }
 
+  public subscribePerfMetrics(listener: (metrics: EnginePerfMetrics) => void): () => void {
+    this.perfListeners.add(listener);
+    return () => {
+      this.perfListeners.delete(listener);
+    };
+  }
+
+  private syncTierSideEffects(): void {
+    const isLow = this.effectTier === 'low';
+    if (this.lanternMainLight) {
+      this.lanternMainLight.visible = this.lanternsGroup.visible && !isLow;
+    }
+    for (let i = 0; i < this.lanterns.length; i++) {
+      this.lanterns[i].beam.visible = !isLow;
+    }
+    if (this.hookahRefs) {
+      if (this.hookahRefs.ledLight) {
+        this.hookahRefs.ledLight.visible = !isLow && this.state.ledPuckColor === 'none';
+      }
+      const targetAniso = this.allowAnisotropy && !isLow ? 0.72 : 0;
+      for (let i = 0; i < this.hookahRefs.metalMaterials.length; i++) {
+        this.hookahRefs.metalMaterials[i].anisotropy = targetAniso;
+      }
+    }
+    if (this.dustPoints) {
+      this.dustPoints.visible = !isLow;
+    }
+  }
+
+  public setQualityPreset(preset: QualityPresetId): void {
+    this.qualityPreset = preset;
+    if (preset === 'low') {
+      this.effectTier = 'low';
+      this.allowAnisotropy = false;
+      this.currentPixelRatio = Math.min(this.basePixelRatio, 0.9);
+      this.shadowNeedsThrottle = true;
+      this.renderer.shadowMap.enabled = false;
+    } else if (preset === 'medium') {
+      this.effectTier = 'medium';
+      this.allowAnisotropy = false;
+      this.currentPixelRatio = Math.min(this.basePixelRatio, 1.2);
+      this.shadowNeedsThrottle = false;
+      this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    } else if (preset === 'high') {
+      this.effectTier = 'high';
+      this.allowAnisotropy = !this.isSoftwareGl && !this.isLowTier;
+      this.currentPixelRatio = this.basePixelRatio;
+      this.shadowNeedsThrottle = false;
+      this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    } else {
+      this.effectTier = this.isSoftwareGl || this.isLowTier ? 'low' : 'high';
+      this.allowAnisotropy = false;
+      this.currentPixelRatio = this.basePixelRatio;
+      this.shadowNeedsThrottle = false;
+      this.renderer.shadowMap.enabled = !this.isSoftwareGl && !this.isLowTier;
+    }
+
+    if (this.effectTier !== 'low' && !this.bowlCoalLight) {
+      this.bowlCoalLight = new THREE.PointLight('#FF6B1A', 0, 1.85);
+      this.bowlCoalLight.position.set(0, 2.75, 0);
+      this.bowlCoalLight.visible = false;
+      this.scene.add(this.bowlCoalLight);
+    }
+
+    this.syncTierSideEffects();
+    this.renderer.setPixelRatio(this.currentPixelRatio);
+    this.shadowDirty = true;
+  }
+
   public setCameraForStage(stage: StageId): void {
     this.camTransitionActive = true;
+    if (this.state.cameraMode === 'first-person' && (stage === 1 || stage === 6)) {
+      this.controls.minDistance = 0.25;
+      this.camTargetPos.set(0.14, 1.62, 2.15);
+      this.camTargetLook.set(0.02, 1.38, 0.0);
+      return;
+    }
+
+    this.controls.minDistance = 0.48;
     switch (stage) {
       case 1:
         this.camTargetPos.set(0, 2.05, 4.15);
@@ -1405,11 +2560,44 @@ export class HookahLoungeEngine {
     }
   }
 
+  public setInspectSpin(enabled: boolean): void {
+    this.inspectSpinEnabled = enabled;
+  }
+
+  public setInspectView(view: HookahInspectView): void {
+    this.activeInspectView = view;
+    this.camTransitionActive = true;
+
+    switch (view) {
+      case 'base':
+        this.camTargetPos.set(0.44, 0.76, 1.56);
+        this.camTargetLook.set(0, 0.48, 0);
+        break;
+      case 'stem':
+        this.camTargetPos.set(-0.46, Math.max(1.22, this.bowlMountY * 0.65), 1.48);
+        this.camTargetLook.set(0, Math.max(1.05, this.bowlMountY * 0.56), 0);
+        break;
+      case 'hose':
+        this.camTargetPos.set(1.12, 0.88, 2.04);
+        this.camTargetLook.set(0.58, 0.72, 0.92);
+        break;
+      case 'bowl':
+        this.camTargetPos.set(0.38, this.bowlMountY + 0.64, 1.06);
+        this.camTargetLook.set(0, this.bowlMountY + 0.28, 0);
+        break;
+      case 'full':
+      default:
+        this.setCameraForStage(this.state.stage);
+        break;
+    }
+  }
+
+  public triggerWaterSplash(strength = 0.75): void {
+    this.waterSplashEnergy = Math.min(1, Math.max(this.waterSplashEnergy, strength));
+  }
+
   public setInhaling(active: boolean): void {
     this.isInhaling = active;
-    if (this.hookahRefs) {
-      this.hookahRefs.bubblesGroup.visible = active;
-    }
   }
 
   public triggerExhaleClouds(intensity: number): void {
@@ -1443,12 +2631,12 @@ export class HookahLoungeEngine {
         ? THREE.MathUtils.lerp(32, 54, (h - 0.35) / 0.40)
         : THREE.MathUtils.lerp(56, 74, (h - 0.75) / 0.25);
 
-    const tierScale = this.isLowTier ? 0.68 : 1.0;
+    const tierScale = this.effectTier === 'low' ? 0.62 : this.effectTier === 'medium' ? 0.85 : 1.0;
     const spawnCount = Math.max(
       8,
       Math.round(heatCountBase * (0.72 + intensity * 0.34) * tierScale)
     );
-    const baseMaxLife = h <= 0.35 ? 1.35 : h <= 0.75 ? 1.95 : 2.15;
+    const baseMaxLife = h <= 0.35 ? 1.45 : h <= 0.75 ? 2.05 : 2.25;
     const initScaleBase = h <= 0.35 ? 0.18 : h <= 0.75 ? 0.30 : 0.40;
 
     let spawned = 0;
@@ -1463,10 +2651,12 @@ export class HookahLoungeEngine {
       p.isAmbient = false;
       p.isPurge = false;
       p.life = 0;
-      p.maxLife = baseMaxLife + Math.random() * (h <= 0.35 ? 0.65 : 1.1);
+      p.maxLife = baseMaxLife + Math.random() * (h <= 0.35 ? 0.65 : 1.15);
       p.opacityFactor = (0.86 + Math.random() * 0.2) * (0.82 + intensity * 0.22);
       p.baseScale = initScaleBase + Math.random() * 0.16;
-      p.growRate = 0.66 + Math.random() * 0.42;
+      p.growRate = 0.64 + Math.random() * 0.42;
+      p.aspect = 0.86 + Math.random() * 0.36;
+      p.rotSpeed = (Math.random() - 0.5) * 0.56;
       p.baseR = baseR;
       p.baseG = baseG;
       p.baseB = baseB;
@@ -1477,9 +2667,9 @@ export class HookahLoungeEngine {
         1.15 + (Math.random() - 0.5) * 0.24,
         1.12 + (Math.random() - 0.5) * 0.28
       );
-      p.sideDrift = 1.05 + Math.random() * 0.65;
+      p.sideDrift = 1.02 + Math.random() * 0.65;
       p.vx = 1.85 + Math.random() * 1.15;
-      p.vy = 0.55 + Math.random() * 0.65;
+      p.vy = 0.52 + Math.random() * 0.65;
       p.vz = -0.35 + (Math.random() - 0.5) * 0.45;
 
       const mat = p.sprite.material as THREE.SpriteMaterial;
@@ -1492,10 +2682,12 @@ export class HookahLoungeEngine {
 
   public triggerPurgeClouds(): void {
     if (!this.hookahRefs) return;
+    this.triggerWaterSplash(0.68);
     let spawned = 0;
     const origins = this.hookahRefs.purgeOrigins;
+    const maxPurge = this.effectTier === 'low' ? 18 : 28;
 
-    for (let i = 0; i < this.smokePool.length && spawned < 28; i++) {
+    for (let i = 0; i < this.smokePool.length && spawned < maxPurge; i++) {
       const p = this.smokePool[i];
       if (p.active) continue;
       const origin = origins[spawned % origins.length];
@@ -1505,10 +2697,12 @@ export class HookahLoungeEngine {
       p.isAmbient = false;
       p.isPurge = true;
       p.life = 0;
-      p.maxLife = 1.15 + Math.random() * 0.55;
-      p.opacityFactor = 0.42;
+      p.maxLife = 1.2 + Math.random() * 0.55;
+      p.opacityFactor = 0.44;
       p.baseScale = 0.18 + Math.random() * 0.14;
       p.growRate = 0.85;
+      p.aspect = 0.9 + Math.random() * 0.26;
+      p.rotSpeed = dirX * (0.35 + Math.random() * 0.3);
       p.baseR = 0.95;
       p.baseG = 0.97;
       p.baseB = 1.0;
@@ -1614,22 +2808,24 @@ export class HookahLoungeEngine {
       p.isAmbient = true;
       p.isPurge = false;
       p.life = 0;
-      p.maxLife = 1.45 + Math.random() * 0.65;
-      p.opacityFactor = 0.22;
+      p.maxLife = 1.5 + Math.random() * 0.7;
+      p.opacityFactor = 0.24;
       p.baseScale = 0.11;
       p.growRate = 0.36;
+      p.aspect = 0.88 + Math.random() * 0.3;
+      p.rotSpeed = (Math.random() - 0.5) * 0.35;
       p.baseR = 0.95;
       p.baseG = 0.93;
       p.baseB = 0.90;
-      p.sideDrift = 0.14;
+      p.sideDrift = 0.12;
       p.sprite.position.set(
         (Math.random() - 0.5) * 0.14,
         this.bowlMountY + this.bowlFoilY + 0.1,
         (Math.random() - 0.5) * 0.14
       );
-      p.vx = (Math.random() - 0.5) * 0.14;
-      p.vy = 0.42 + Math.random() * 0.2;
-      p.vz = (Math.random() - 0.5) * 0.14;
+      p.vx = (Math.random() - 0.5) * 0.12;
+      p.vy = 0.4 + Math.random() * 0.22;
+      p.vz = (Math.random() - 0.5) * 0.12;
       const mat = p.sprite.material as THREE.SpriteMaterial;
       mat.color.setRGB(0.95, 0.93, 0.9);
       p.sprite.visible = true;
@@ -1659,6 +2855,16 @@ export class HookahLoungeEngine {
     const onPointerDown = (e: PointerEvent) => {
       updateNdc(e);
       this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+
+      // Stage 1: Clicking directly on the hookah glass base splashes water
+      if (this.state.stage === 1 && this.hookahRefs) {
+        const vaseHits = this.raycaster.intersectObject(this.hookahRefs.waterMesh, false);
+        if (vaseHits.length > 0) {
+          this.triggerWaterSplash(0.95);
+          this.callbacks.onVaseClick?.();
+          return;
+        }
+      }
 
       // Stage 2: Clicking a bowl on the 3D rotating tray
       if (this.state.stage === 2) {
@@ -1704,6 +2910,46 @@ export class HookahLoungeEngine {
           }
         }
       }
+
+      // Stage 5: Click coals directly in 3D to transfer/flip
+      if (this.state.stage === 5 && this.coalMeshes.length > 0) {
+        const coalObjs = this.coalMeshes.filter((c) => c.mesh.visible).map((c) => c.mesh);
+        const hits = this.raycaster.intersectObjects(coalObjs, false);
+        if (hits.length > 0 && hits[0].object.userData?.coalId) {
+          this.callbacks.onCoalClickInStage5?.(Number(hits[0].object.userData.coalId));
+          return;
+        }
+      }
+
+      // Stage 6: Click/hold 3D mouthpiece to inhale, or click bowl coals to tap ash
+      if (this.state.stage === 6) {
+        if (this.hookahRefs) {
+          const mpHits = this.raycaster.intersectObject(this.hookahRefs.mouthpieceGroup, true);
+          if (mpHits.length > 0) {
+            this.mouthpieceHoldActive = true;
+            this.controls.enabled = false;
+            this.callbacks.onMouthpieceInhaleStart?.();
+            return;
+          }
+        }
+        const coalObjs = this.coalMeshes.filter((c) => c.mesh.visible).map((c) => c.mesh);
+        const bowlHits = this.raycaster.intersectObjects(
+          [...coalObjs, this.bowlContainer],
+          true
+        );
+        if (bowlHits.length > 0) {
+          this.callbacks.onBowlCoalTapInStage6?.();
+          return;
+        }
+      }
+    };
+
+    const onPointerUp = () => {
+      if (this.mouthpieceHoldActive) {
+        this.mouthpieceHoldActive = false;
+        this.controls.enabled = true;
+        this.callbacks.onMouthpieceInhaleEnd?.();
+      }
     };
 
     const onResize = () => {
@@ -1726,6 +2972,7 @@ export class HookahLoungeEngine {
       } else {
         // Discard accumulated hidden time so dt never spikes
         this.clock.getDelta();
+        this.lastLoopTickMs = 0;
         this.fpsLastCheckMs = 0;
         this.fpsFrameCount = 0;
         this.startLoop();
@@ -1746,11 +2993,49 @@ export class HookahLoungeEngine {
       this.shadowDirty = true;
       this.renderer.shadowMap.needsUpdate = true;
       this.clock.getDelta();
+      this.lastLoopTickMs = 0;
       this.startLoop();
+    };
+
+    const onDoubleClick = (e: MouseEvent) => {
+      if (this.state.stage !== 1 && this.state.stage !== 6) return;
+      const rect = dom.getBoundingClientRect();
+      this.pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      this.pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+
+      const hits = this.raycaster.intersectObject(this.hookahGroupContainer, true);
+      if (hits.length === 0) {
+        if (this.activeInspectView !== 'full') {
+          this.setInspectView('full');
+          this.callbacks.onInspectViewChange?.('full');
+        }
+        return;
+      }
+
+      const pt = hits[0].point;
+      let nextView: HookahInspectView;
+      if (pt.y >= this.bowlMountY + 0.04) {
+        nextView = 'bowl';
+      } else if (pt.z > 0.42 || pt.x > 0.34) {
+        nextView = 'hose';
+      } else if (pt.y <= Math.max(0.82, this.bowlMountY * 0.44)) {
+        nextView = 'base';
+      } else {
+        nextView = 'stem';
+      }
+
+      if (this.activeInspectView === nextView) {
+        nextView = 'full';
+      }
+      this.setInspectView(nextView);
+      this.callbacks.onInspectViewChange?.(nextView);
     };
 
     dom.addEventListener('pointermove', onPointerMove);
     dom.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('pointerup', onPointerUp);
+    dom.addEventListener('dblclick', onDoubleClick);
     dom.addEventListener('webglcontextlost', onContextLost);
     dom.addEventListener('webglcontextrestored', onContextRestored);
     window.addEventListener('resize', onResize);
@@ -1760,6 +3045,8 @@ export class HookahLoungeEngine {
     this.cleanupListeners = () => {
       dom.removeEventListener('pointermove', onPointerMove);
       dom.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('pointerup', onPointerUp);
+      dom.removeEventListener('dblclick', onDoubleClick);
       dom.removeEventListener('webglcontextlost', onContextLost);
       dom.removeEventListener('webglcontextrestored', onContextRestored);
       window.removeEventListener('resize', onResize);
@@ -1793,38 +3080,94 @@ export class HookahLoungeEngine {
       if (this.disposed || this.isPageHidden || this.contextLost) return;
 
       const now = nowMs ?? performance.now();
-      if (!this.isSoftwareGl) {
+      if (this.lastLoopTickMs > 0) {
+        const frameDelta = now - this.lastLoopTickMs;
+        if (frameDelta > 0 && frameDelta < 500) {
+          this.frameRing[this.frameRingIdx] = frameDelta;
+          this.frameRingIdx = (this.frameRingIdx + 1) % 120;
+          if (this.frameRingCount < 120) this.frameRingCount++;
+        }
+      }
+      this.lastLoopTickMs = now;
+
+      const hasPerfConsumers = Boolean(this.callbacks.onPerfMetrics) || this.perfListeners.size > 0;
+      if (hasPerfConsumers && now - this.lastPerfEmitMs >= 500 && this.frameRingCount > 0) {
+        this.lastPerfEmitMs = now;
+        const len = this.frameRingCount;
+        let sum = 0;
+        for (let i = 0; i < len; i++) {
+          const val = this.frameRing[i];
+          sum += val;
+          this.frameScratch[i] = val;
+        }
+        const avgFrameMs = sum / len;
+        // Sort only the populated view in-place (zero allocation)
+        const view = this.frameScratch.subarray(0, len);
+        view.sort();
+        const p95Idx = Math.max(0, Math.min(len - 1, Math.floor(len * 0.95)));
+        const onePctIdx = Math.max(0, Math.min(len - 1, Math.floor(len * 0.99)));
+        const frameP95Ms = view[p95Idx] || avgFrameMs;
+        const onePercentFrameMs = view[onePctIdx] || avgFrameMs;
+        const memInfo = (performance as Performance & { memory?: { usedJSHeapSize?: number } }).memory;
+        const memoryMb =
+          memInfo && typeof memInfo.usedJSHeapSize === 'number'
+            ? Math.round(memInfo.usedJSHeapSize / (1024 * 1024))
+            : null;
+        const metrics: EnginePerfMetrics = {
+          fps: Math.round(1000 / Math.max(1, avgFrameMs)),
+          avgFrameMs: Number(avgFrameMs.toFixed(1)),
+          frameP95Ms: Number(frameP95Ms.toFixed(1)),
+          onePercentLowFps: Math.round(1000 / Math.max(1, onePercentFrameMs)),
+          memoryMb,
+          drawCalls: this.renderer.info.render.calls,
+          triangles: this.renderer.info.render.triangles,
+          activeTier: this.effectTier,
+          pixelRatio: this.currentPixelRatio,
+        };
+        this.callbacks.onPerfMetrics?.(metrics);
+        if (this.perfListeners.size > 0) {
+          this.perfListeners.forEach((fn) => fn(metrics));
+        }
+      }
+
+      if (!this.isSoftwareGl && this.qualityPreset === 'auto') {
         if (this.fpsLastCheckMs === 0) {
           this.fpsLastCheckMs = now;
           this.fpsFrameCount = 0;
         } else {
           this.fpsFrameCount++;
           const elapsedMs = now - this.fpsLastCheckMs;
-          if (elapsedMs >= 1000) {
+          if (elapsedMs >= 750) {
             const realFps = (this.fpsFrameCount * 1000) / elapsedMs;
             this.fpsLastCheckMs = now;
             this.fpsFrameCount = 0;
 
-            if (realFps < 46) {
+            if (realFps < 55) {
               this.fpsLowStreak++;
               this.fpsHighStreak = 0;
               if (this.fpsLowStreak >= 2) {
-                if (this.currentPixelRatio > 0.85) {
+                if (this.effectTier === 'high') {
+                  this.effectTier = 'medium';
+                  this.allowAnisotropy = false;
+                  this.syncTierSideEffects();
+                } else if (this.currentPixelRatio > 0.75) {
                   this.currentPixelRatio = Math.max(
-                    0.85,
-                    Number((this.currentPixelRatio - 0.2).toFixed(2))
+                    0.75,
+                    Number((this.currentPixelRatio - 0.15).toFixed(2))
                   );
                   this.renderer.setPixelRatio(this.currentPixelRatio);
-                }
-                if (realFps < 38) {
+                } else if (this.effectTier === 'medium') {
+                  this.effectTier = 'low';
                   this.shadowNeedsThrottle = true;
+                  this.renderer.shadowMap.enabled = false;
+                  this.syncTierSideEffects();
                 }
                 this.fpsLowStreak = 0;
               }
-            } else if (realFps >= 57) {
+            } else if (realFps >= 58) {
               this.fpsLowStreak = 0;
               this.fpsHighStreak++;
-              if (this.fpsHighStreak >= 5 && this.currentPixelRatio < this.basePixelRatio) {
+              if (this.fpsHighStreak >= 6 && this.currentPixelRatio < this.basePixelRatio) {
                 this.currentPixelRatio = Math.min(
                   this.basePixelRatio,
                   Number((this.currentPixelRatio + 0.1).toFixed(2))
@@ -1847,9 +3190,11 @@ export class HookahLoungeEngine {
 
       if (!this.isSoftwareGl && this.renderer.shadowMap.enabled) {
         this.shadowFrameCounter++;
-        const rotatingStage = this.state.stage === 1 || this.state.stage === 2;
-        const stride = this.shadowNeedsThrottle ? 6 : 3;
-        if (this.shadowDirty || (rotatingStage && this.shadowFrameCounter % stride === 0)) {
+        const highSpinRefresh =
+          this.qualityPreset === 'high' &&
+          (this.state.stage === 1 || this.state.stage === 2) &&
+          this.shadowFrameCounter % 10 === 0;
+        if (this.shadowDirty || highSpinRefresh) {
           this.renderer.shadowMap.needsUpdate = true;
           this.shadowDirty = false;
         }
@@ -1901,62 +3246,167 @@ export class HookahLoungeEngine {
     }
     this.controls.update();
 
-    // Lantern Sway & Warm Flicker
-    for (let i = 0; i < this.lanterns.length; i++) {
-      const l = this.lanterns[i];
-      l.group.rotation.z = Math.sin(elapsed * 0.7 + l.phase) * 0.035;
-      l.light.intensity = 1.35 + Math.sin(elapsed * 4.5 + l.phase) * 0.14;
+    // Lantern & Edison Pendant Sway + Warm Flicker (only when visible)
+    if (this.lanternsGroup.visible) {
+      for (let i = 0; i < this.lanterns.length; i++) {
+        const l = this.lanterns[i];
+        l.group.rotation.z = Math.sin(elapsed * 0.7 + l.phase) * 0.035;
+      }
+      if (this.lanternMainLight && this.lanternMainLight.visible) {
+        this.lanternMainLight.intensity = 1.42 + Math.sin(elapsed * 4.5) * 0.12;
+      }
+    }
+    if (this.edisonPendantsGroup.visible) {
+      for (let i = 0; i < this.edisonPendants.length; i++) {
+        const e = this.edisonPendants[i];
+        e.group.rotation.z = Math.sin(elapsed * 0.65 + e.phase) * 0.028;
+        e.haloMat.opacity = 0.4 + Math.sin(elapsed * 3.8 + e.phase) * 0.06;
+      }
     }
 
-    // Subtle Dust Drift
-    if (this.dustPoints) {
+    // Gentle Back-Wall Bokeh Reflection Shimmer & Dust Drift (only when visible)
+    if (this.modernLuxuryBackGroup.visible) {
+      for (let i = 0; i < this.bokehSprites.length; i++) {
+        const b = this.bokehSprites[i];
+        b.mat.opacity = b.baseOpacity * (0.82 + Math.sin(elapsed * 1.15 + b.phase) * 0.18);
+        b.sprite.position.y = b.baseY + Math.sin(elapsed * 0.45 + b.phase) * 0.025;
+      }
+    }
+    if (this.dustPoints && this.dustPoints.visible) {
       this.dustPoints.rotation.y = elapsed * 0.018;
     }
 
+    // Update Secondary Environments, Weather Rain & Volumetric Room Haze
+    this.envRig?.update(
+      dt,
+      elapsed,
+      this.state.loungeEnvironment,
+      this.state.loungeTheme,
+      this.state.timeOfDay,
+      this.state.weatherMode,
+      this.state.hazeDensity,
+      this.effectTier,
+      this.callbacks.onThunder
+    );
+
     // Stage 1: 360° Showcase Rotation + Water Fill Rise
     if (this.hookahRefs) {
-      if (this.state.stage === 1) {
-        this.hookahRefs.group.rotation.y += dt * 0.45;
-      } else if (Math.abs(this.hookahRefs.group.rotation.y) > 0.0005) {
+      if (this.state.stage === 1 && this.inspectSpinEnabled && this.state.cameraMode !== 'first-person') {
+        this.hookahRefs.group.rotation.y =
+          (this.hookahRefs.group.rotation.y + dt * 0.42) % (Math.PI * 2);
+      } else if (
+        (this.state.stage !== 1 || this.activeInspectView === 'hose' || this.state.cameraMode === 'first-person') &&
+        Math.abs(this.hookahRefs.group.rotation.y) > 0.0005
+      ) {
+        const nearestZero =
+          Math.round(this.hookahRefs.group.rotation.y / (Math.PI * 2)) * Math.PI * 2;
         this.hookahRefs.group.rotation.y = THREE.MathUtils.damp(
           this.hookahRefs.group.rotation.y,
-          0,
-          4.5,
+          nearestZero,
+          5.2,
           dt
         );
       }
 
-      // Water Fill Animation
+      // Water Fill Animation + Wave & Caustic Uniforms
       const targetWater = this.state.waterFilled ? 1 : 0.02;
       if (Math.abs(this.waterFillAnim - targetWater) > 0.001) {
         this.waterFillAnim = THREE.MathUtils.damp(this.waterFillAnim, targetWater, 4.2, dt);
         this.hookahRefs.waterMesh.scale.y = this.waterFillAnim;
       }
 
-      // Inhale intensity ramp
+      // Inhale intensity + Water Splash agitation envelope
       const targetInhale = this.isInhaling ? 1 : 0;
       if (this.isInhaling || this.inhaleIntensity > 0.001) {
         this.inhaleIntensity = THREE.MathUtils.damp(this.inhaleIntensity, targetInhale, 7.5, dt);
       }
+      this.waterSplashEnergy = THREE.MathUtils.damp(this.waterSplashEnergy, 0, 1.65, dt);
+      const targetAgitation = Math.min(1, this.inhaleIntensity * 0.96 + this.waterSplashEnergy);
+      this.waterAgitation = THREE.MathUtils.damp(this.waterAgitation, targetAgitation, 6.2, dt);
 
-      // Swaying Hose & Lifted Mouthpiece in Stage 6
-      if (this.state.stage === 6) {
-        this.hookahRefs.mouthpieceGroup.position.x = 0.45 + Math.sin(elapsed * 1.4) * 0.03;
-        this.hookahRefs.mouthpieceGroup.position.y =
-          0.95 + this.inhaleIntensity * 0.25 + Math.cos(elapsed * 1.1) * 0.02;
+      WATER_WAVE_UNIFORM.uTime.value = elapsed;
+      WATER_WAVE_UNIFORM.uAgitation.value = this.waterAgitation;
+
+      if (this.hookahRefs.meniscusMesh) {
+        const mScale = 1 + Math.sin(elapsed * 5.2) * (0.005 + this.waterAgitation * 0.018);
+        this.hookahRefs.meniscusMesh.scale.set(mScale, mScale, 1);
       }
 
-      // Vigorous Rising 3D Water Bubbles while inhaling
-      if (this.hookahRefs.bubblesGroup.visible) {
-        const bubbleChildren = this.hookahRefs.bubblesGroup.children;
-        for (let i = 0; i < bubbleChildren.length; i++) {
-          const b = bubbleChildren[i];
-          const ud = b.userData as { baseR: number; angle: number; speed: number; offset: number };
-          const cy = ((elapsed * ud.speed + ud.offset) % 0.44) + 0.1;
-          b.position.y = cy;
-          b.position.x = Math.cos(ud.angle + elapsed * 2) * ud.baseR;
-          b.position.z = Math.sin(ud.angle + elapsed * 2) * ud.baseR;
+      // Swaying Hose & Lifted Mouthpiece in Stage 6 (Third-Person or First-Person POV)
+      if (this.state.stage === 6) {
+        if (this.state.cameraMode === 'first-person') {
+          this.hookahRefs.mouthpieceGroup.position.x = THREE.MathUtils.lerp(
+            0.42,
+            0.22,
+            this.inhaleIntensity
+          ) + Math.sin(elapsed * 1.2) * 0.018;
+          this.hookahRefs.mouthpieceGroup.position.y =
+            0.96 + this.inhaleIntensity * 0.34 + Math.cos(elapsed * 1.1) * 0.015;
+          this.hookahRefs.mouthpieceGroup.position.z = THREE.MathUtils.lerp(
+            1.22,
+            1.48,
+            this.inhaleIntensity
+          );
+        } else {
+          this.hookahRefs.mouthpieceGroup.position.x = 0.45 + Math.sin(elapsed * 1.4) * 0.03;
+          this.hookahRefs.mouthpieceGroup.position.y =
+            0.95 + this.inhaleIntensity * 0.25 + Math.cos(elapsed * 1.1) * 0.02;
+          this.hookahRefs.mouthpieceGroup.position.z = this.hookahRefs.mouthpieceBasePos.z;
         }
+        HOSE_FLEX_UNIFORM.value
+          .copy(this.hookahRefs.mouthpieceGroup.position)
+          .sub(this.hookahRefs.mouthpieceBasePos);
+      } else {
+        this.hookahRefs.mouthpieceGroup.position.copy(this.hookahRefs.mouthpieceBasePos);
+        HOSE_FLEX_UNIFORM.value.set(0, 0, 0);
+      }
+
+      // Instanced Buoyant Water Bubbles (direct matrix array write — zero Quaternion/Euler overhead)
+      if (this.hookahRefs.bubblesGroup.visible) {
+        const { bubblesInstanced, bubbleParticles, waterFloorY, waterSurfaceY } = this.hookahRefs;
+        const heightSpan = Math.max(0.18, (waterSurfaceY - waterFloorY) * this.waterFillAnim);
+        const speedBoost = 0.65 + this.waterAgitation * 1.55;
+        const plumeStrength = THREE.MathUtils.smoothstep(this.waterAgitation, 0.02, 0.24);
+        const isCalm = plumeStrength <= 0.01;
+        const matArr = bubblesInstanced.instanceMatrix.array as Float32Array;
+
+        for (let i = 0; i < bubbleParticles.length; i++) {
+          const bp = bubbleParticles[i];
+          const baseIdx = i * 16;
+          if (!bp.isMicro && isCalm) {
+            if (!this.calmBubblesZeroed) {
+              matArr[baseIdx] = 0;
+              matArr[baseIdx + 5] = 0;
+              matArr[baseIdx + 10] = 0;
+            }
+            continue;
+          }
+
+          const rawProg = elapsed * bp.speed * (bp.isMicro ? 1.0 : speedBoost) + bp.offset;
+          const progress = rawProg - Math.floor(rawProg);
+          const cy = waterFloorY + progress * heightSpan;
+          const spreadR = bp.baseR * (bp.isMicro ? 1.0 : 0.45 + progress * 0.85);
+          const wobble = Math.sin(elapsed * bp.wobbleFreq + bp.offset * 5.0) * bp.wobbleAmp;
+          const swirlAngle = bp.angle + elapsed * (bp.isMicro ? 0.32 : 1.85);
+
+          const popIn = progress * 6.0;
+          const popOut = (1 - progress) * 5.5;
+          const popEnvelope = (popIn < 1 ? popIn : 1) * (popOut < 1 ? popOut : 1);
+          const s =
+            bp.scale *
+            (0.75 + progress * 0.35) *
+            popEnvelope *
+            (bp.isMicro ? 1.0 : plumeStrength);
+
+          matArr[baseIdx] = s;
+          matArr[baseIdx + 5] = s;
+          matArr[baseIdx + 10] = s;
+          matArr[baseIdx + 12] = Math.cos(swirlAngle) * spreadR + wobble;
+          matArr[baseIdx + 13] = cy;
+          matArr[baseIdx + 14] = Math.sin(swirlAngle) * spreadR + wobble * 0.7;
+        }
+        this.calmBubblesZeroed = isCalm;
+        bubblesInstanced.instanceMatrix.needsUpdate = true;
       }
 
       // Bobbing Ice Cubes & Swirling Botanicals (Mint & Lemon)
@@ -2043,28 +3493,71 @@ export class HookahLoungeEngine {
       mat.opacity = 1 - a.life / a.maxLife;
     }
 
-    // Stage 5 & 6: Update Coal Shader Uniforms + Sparks on Burner (zero array allocations)
+    // Smoothly track bowlHeat (0%–100%) every frame for continuous coal, smoke & O-ring interpolation
+    const targetHeatNorm = normalizeBowlHeat(this.state.bowlHeat);
+    this.smoothedHeatNorm = THREE.MathUtils.damp(this.smoothedHeatNorm, targetHeatNorm, 6.0, dt);
+    const h = this.smoothedHeatNorm;
+    const heatOpacity = sampleHeatOpacity(h);
+    const heatScaleMult = sampleHeatScaleMult(h);
+    const heatGrowMult = sampleHeatGrowMult(h);
+    const heatMaxScale = 1.35 + h * 1.55;
+    const emberBlend = sampleHeatEmberBlend(h);
+
+    // Stage 5 & 6: Update Coal Shader Uniforms + Dynamic Ember PointLights + Sparks on Burner
     let hasBurnerCoals = false;
+    let burnerHeatSum = 0;
+    let burnerCount = 0;
     let bowlCoalsCount = 0;
+    let bowlCoalHeatSum = 0;
     const coals = this.state.coals;
     for (let i = 0; i < coals.length; i++) {
-      const loc = coals[i].location;
-      if (loc === 'burner') hasBurnerCoals = true;
-      else if (loc === 'bowl') bowlCoalsCount++;
+      const c = coals[i];
+      if (c.location === 'burner') {
+        hasBurnerCoals = true;
+        burnerHeatSum += c.heat / 100;
+        burnerCount++;
+      } else if (c.location === 'bowl') {
+        bowlCoalsCount++;
+        bowlCoalHeatSum += c.heat / 100;
+      }
     }
 
+    const avgBurnerHeat = burnerCount > 0 ? burnerHeatSum / burnerCount : 0;
+    const avgBowlCoalHeat = bowlCoalsCount > 0 ? bowlCoalHeatSum / bowlCoalsCount : 0;
+
     if (this.burnerLight) {
-      this.burnerLight.intensity =
-        this.state.stage === 5 ? 2.2 + Math.sin(elapsed * 6) * 0.25 : 0.4;
+      const burnerActive = this.state.stage === 5;
+      this.burnerLight.visible = burnerActive;
+      if (burnerActive) {
+        this.burnerLight.intensity =
+          1.55 + avgBurnerHeat * 1.05 + Math.sin(elapsed * 6.5) * 0.22;
+      }
+    }
+
+    if (this.bowlCoalLight) {
+      const coalLightActive = bowlCoalsCount > 0 && this.effectTier !== 'low';
+      this.bowlCoalLight.visible = coalLightActive;
+      if (coalLightActive) {
+        this.bowlCoalLight.position.set(0, this.bowlMountY + this.bowlFoilY + 0.14, 0);
+        const flicker = 0.92 + Math.sin(elapsed * 7.2) * 0.08;
+        this.bowlCoalLight.intensity =
+          (0.28 + avgBowlCoalHeat * 0.65 + h * 0.45 + this.inhaleIntensity * 1.15) * flicker;
+        this.bowlCoalLight.color.setRGB(
+          1.0,
+          THREE.MathUtils.lerp(0.28, 0.56, Math.min(1, h * 0.6 + this.inhaleIntensity * 0.5)),
+          THREE.MathUtils.lerp(0.06, 0.16, this.inhaleIntensity)
+        );
+      }
     }
 
     for (let i = 0; i < this.coalMeshes.length; i++) {
       const cm = this.coalMeshes[i];
       cm.material.uniforms.uTime.value = elapsed;
       cm.material.uniforms.uInhale.value = this.inhaleIntensity;
+      cm.material.uniforms.uBowlHeat.value = h;
     }
 
-    if (this.state.stage === 5 && hasBurnerCoals && Math.random() < 0.35) {
+    if (this.state.stage === 5 && hasBurnerCoals && Math.random() < (this.effectTier === 'low' ? 0.2 : 0.36)) {
       for (let i = 0; i < this.sparksPool.length; i++) {
         const sp = this.sparksPool[i];
         if (!sp.active) {
@@ -2101,23 +3594,27 @@ export class HookahLoungeEngine {
       sp.mesh.scale.setScalar(s);
     }
 
-    // Smoothly track bowlHeat (0%–100%) every frame for continuous smoke & O-ring interpolation
-    const targetHeatNorm = normalizeBowlHeat(this.state.bowlHeat);
-    this.smoothedHeatNorm = THREE.MathUtils.damp(this.smoothedHeatNorm, targetHeatNorm, 6.0, dt);
-    const h = this.smoothedHeatNorm;
-    const heatOpacity = sampleHeatOpacity(h);
-    const heatScaleMult = sampleHeatScaleMult(h);
-    const heatGrowMult = sampleHeatGrowMult(h);
-    const heatMaxScale = 1.35 + h * 1.55;
-    const emberBlend = sampleHeatEmberBlend(h);
-
-    // Subtle wispy heat trail when coals sit on the bowl (scales with bowlHeat)
-    const wispChance = (this.isInhaling ? 0.32 : 0.08) + h * 0.26;
+    // Subtle wispy heat trail when coals sit on the bowl (scales with bowlHeat & effect tier)
+    const wispChance =
+      ((this.isInhaling ? 0.34 : 0.08) + h * 0.24) *
+      (this.effectTier === 'low' ? 0.55 : this.effectTier === 'medium' ? 0.82 : 1.0);
     if (bowlCoalsCount > 0 && Math.random() < wispChance) {
       this.spawnAmbientBowlWisp();
     }
 
-    // Stage 6 & Ambient Side-Plume Volumetric Smoke Physics (Pooled, Heat-Reactive)
+    // Lounge Ambient Air Draft (gentle coherent drift across room)
+    const airDraftX = Math.sin(elapsed * 0.38) * 0.14;
+    const airDraftZ = Math.cos(elapsed * 0.29) * 0.10;
+
+    // Precompute exponential damp factors once per frame (saves ~400 Math.exp calls/frame)
+    const dampVx = 1 - Math.exp(-2.1 * dt);
+    const dampVy = 1 - Math.exp(-1.6 * dt);
+    const dampVz = 1 - Math.exp(-1.9 * dt);
+    const targetVyBase = 0.54 + h * 0.16;
+    const inhaleDownDraft = -this.inhaleIntensity * 0.18;
+    const applyEmberTint = emberBlend > 0.001;
+
+    // Stage 6 & Ambient Side-Plume Volumetric Smoke Physics (Pooled, Airflow & Heat-Reactive)
     for (let i = 0; i < this.smokePool.length; i++) {
       const p = this.smokePool[i];
       if (!p.active) continue;
@@ -2134,43 +3631,48 @@ export class HookahLoungeEngine {
         continue;
       }
 
-      // Smooth side-drifting curl turbulence + gentle upward buoyancy
-      const curlX = Math.sin(elapsed * 1.6 + p.seed + p.sprite.position.y * 1.9) * 0.34;
-      const curlZ = Math.cos(elapsed * 1.2 + p.seed + p.sprite.position.x * 1.5) * 0.26;
-      p.vx = THREE.MathUtils.damp(p.vx, p.sideDrift + curlX, 2.2, dt);
-      p.vy = THREE.MathUtils.damp(p.vy, 0.56 + h * 0.16, 1.6, dt);
-      p.vz = THREE.MathUtils.damp(p.vz, curlZ, 2.0, dt);
+      // Layered curl turbulence + ambient room airflow + gentle upward buoyancy
+      const pos = p.sprite.position;
+      const curlX = Math.sin(elapsed * 1.45 + p.seed + pos.y * 1.8) * 0.32 + airDraftX;
+      const curlZ = Math.cos(elapsed * 1.15 + p.seed + pos.x * 1.5) * 0.24 + airDraftZ;
+      const targetVy = p.isAmbient ? targetVyBase + inhaleDownDraft : targetVyBase;
 
-      p.sprite.position.x += p.vx * dt;
-      p.sprite.position.y += p.vy * dt;
-      p.sprite.position.z += p.vz * dt;
+      p.vx += (p.sideDrift + curlX - p.vx) * dampVx;
+      p.vy += (targetVy - p.vy) * dampVy;
+      p.vz += (curlZ - p.vz) * dampVz;
 
+      pos.x += p.vx * dt;
+      pos.y += p.vy * dt;
+      pos.z += p.vz * dt;
+
+      const invSqrtAspect = 1 / Math.sqrt(p.aspect);
       if (p.isAmbient || p.isPurge) {
         p.baseScale = Math.min(1.45, p.baseScale + p.growRate * dt);
-        p.sprite.scale.set(p.baseScale, p.baseScale, 1);
+        p.sprite.scale.set(p.baseScale * p.aspect, p.baseScale * invSqrtAspect, 1);
       } else {
         p.baseScale = Math.min(heatMaxScale, p.baseScale + p.growRate * heatGrowMult * dt);
         const effScale = p.baseScale * heatScaleMult;
-        p.sprite.scale.set(effScale, effScale, 1);
+        p.sprite.scale.set(effScale * p.aspect, effScale * invSqrtAspect, 1);
       }
 
-      const fadeIn = Math.min(1, t * 8.5);
-      const fadeOut = Math.pow(1 - t, p.isAmbient ? 1.4 : 1.28);
+      const oneMinusT = 1 - t;
+      const fadeIn = t * 7.5 < 1 ? t * 7.5 : 1;
+      const fadeOut = oneMinusT * (1.28 - 0.28 * t);
       const mat = p.sprite.material as THREE.SpriteMaterial;
       const targetPeakAlpha = p.isPurge
         ? 0.34
         : p.isAmbient
         ? Math.min(0.24, heatOpacity * p.opacityFactor)
-        : Math.min(0.95, heatOpacity * p.opacityFactor);
+        : Math.min(0.92, heatOpacity * p.opacityFactor);
       mat.opacity = targetPeakAlpha * fadeIn * fadeOut;
-      if (!p.isPurge) {
+      if (applyEmberTint && !p.isPurge) {
         mat.color.setRGB(
-          THREE.MathUtils.lerp(p.baseR, 0.76, emberBlend),
-          THREE.MathUtils.lerp(p.baseG, 0.69, emberBlend),
-          THREE.MathUtils.lerp(p.baseB, 0.64, emberBlend)
+          p.baseR + (0.76 - p.baseR) * emberBlend,
+          p.baseG + (0.69 - p.baseG) * emberBlend,
+          p.baseB + (0.64 - p.baseB) * emberBlend
         );
       }
-      mat.rotation += dt * 0.22 * (i % 2 === 0 ? 1 : -1);
+      mat.rotation += dt * p.rotSpeed;
     }
 
     // Stage 6: 3D Torus Smoke O-Rings drifting into Side-Plume Channel (Shader-Driven Thickness & Opacity)
@@ -2182,6 +3684,8 @@ export class HookahLoungeEngine {
         : h <= 0.75
         ? THREE.MathUtils.lerp(1.0, 0.65, (h - 0.35) / 0.40)
         : THREE.MathUtils.lerp(0.65, 0.45, (h - 0.75) / 0.25);
+    const dampRingVx = 1 - Math.exp(-1.2 * dt);
+    const dampRingVy = 1 - Math.exp(-1.4 * dt);
 
     for (let i = 0; i < this.oRingPool.length; i++) {
       const ring = this.oRingPool[i];
@@ -2200,8 +3704,8 @@ export class HookahLoungeEngine {
         continue;
       }
 
-      ring.vx = THREE.MathUtils.damp(ring.vx, 1.05, 1.2, dt);
-      ring.vy = THREE.MathUtils.damp(ring.vy, 0.45, 1.4, dt);
+      ring.vx += (1.05 - ring.vx) * dampRingVx;
+      ring.vy += (0.45 - ring.vy) * dampRingVy;
       ring.mesh.position.x += ring.vx * dt;
       ring.mesh.position.y += ring.vy * dt;
       ring.mesh.position.z += ring.vz * dt;
@@ -2211,17 +3715,20 @@ export class HookahLoungeEngine {
       ring.mesh.rotation.z += ring.spin * dt;
       ring.mesh.rotation.x += 0.18 * dt;
 
-      const fadeIn = Math.min(1, t * 9.0);
-      const fadeOut = Math.pow(1 - t, 1.25);
+      const oneMinusT = 1 - t;
+      const fadeIn = t * 9.0 < 1 ? t * 9.0 : 1;
+      const fadeOut = oneMinusT * (1.25 - 0.25 * t);
       const uniforms = ring.material.uniforms;
       uniforms.uTubeScale.value = oRingTubeScale;
       uniforms.uSoftness.value = oRingSoftness;
       uniforms.uOpacity.value = oRingTargetOpacity * fadeIn * fadeOut;
-      uniforms.uColor.value.setRGB(
-        THREE.MathUtils.lerp(ring.baseR, 0.76, emberBlend),
-        THREE.MathUtils.lerp(ring.baseG, 0.69, emberBlend),
-        THREE.MathUtils.lerp(ring.baseB, 0.64, emberBlend)
-      );
+      if (applyEmberTint) {
+        uniforms.uColor.value.setRGB(
+          ring.baseR + (0.76 - ring.baseR) * emberBlend,
+          ring.baseG + (0.69 - ring.baseG) * emberBlend,
+          ring.baseB + (0.64 - ring.baseB) * emberBlend
+        );
+      }
     }
   }
 
@@ -2233,20 +3740,28 @@ export class HookahLoungeEngine {
     this.controls.dispose();
 
     this.scene.traverse((obj) => {
-      if (obj instanceof THREE.Mesh) {
+      if (obj instanceof THREE.Mesh || obj instanceof THREE.Points) {
         obj.geometry.dispose();
         if (Array.isArray(obj.material)) {
           obj.material.forEach((m) => m.dispose());
         } else {
           obj.material.dispose();
         }
+      } else if (obj instanceof THREE.Sprite) {
+        obj.material.dispose();
       }
     });
 
+    this.loungeTexturesToDispose.forEach((tex) => tex.dispose());
+    this.loungeTexturesToDispose = [];
+    this.envRig?.dispose();
+    this.envRig = null;
     this.foilTexSet.map.dispose();
     this.foilTexSet.bumpMap.dispose();
-    this.smokeTex.dispose();
+    this.smokeTextures.forEach((tex) => tex.dispose());
+    this.smokeTextures = [];
     disposeTobaccoTextureCache();
+    disposeHookahSurfaceDetailTextures();
     this.renderer.dispose();
     if (this.renderer.domElement.parentElement === this.container) {
       this.container.removeChild(this.renderer.domElement);

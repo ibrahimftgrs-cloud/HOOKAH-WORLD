@@ -286,6 +286,96 @@ export interface CareerProgress {
   ordersServed: number;
 }
 
+export type LoungeEnvironmentId = 'modern-luxury' | 'arabic-majlis' | 'city-rooftop';
+
+export type CameraMode = 'third-person' | 'first-person';
+
+export type TimeOfDayId = 'night' | 'sunset' | 'sunrise' | 'day';
+
+export type WeatherModeId = 'clear' | 'rain' | 'storm';
+
+export type QualityPresetId = 'auto' | 'low' | 'medium' | 'high';
+
+export type StemFinishId =
+  | 'default'
+  | 'brushed-gold'
+  | 'obsidian-matte'
+  | 'chrome-steel'
+  | 'rose-copper'
+  | 'emerald-anodized';
+
+export type HoseStyleId =
+  | 'classic-black'
+  | 'royal-crimson'
+  | 'midnight-navy'
+  | 'sand-leather'
+  | 'emerald-velvet'
+  | 'gold-braid';
+
+export type MouthpieceFinishId = 'match-stem' | 'carbon-black' | 'royal-gold' | 'amber-acrylic';
+
+export interface HookahCustomization {
+  stemFinish: StemFinishId;
+  hoseStyle: HoseStyleId;
+  mouthpieceFinish: MouthpieceFinishId;
+}
+
+export interface SavedSetupPreset {
+  id: string;
+  name: string;
+  hookahId: HookahId;
+  bowlId: BowlId;
+  flavours: FlavourId[];
+  coalTypeId: CoalTypeId;
+  iceCubesAdded: boolean;
+  mintLemonAdded: boolean;
+  ledPuckColor: LedPuckColor;
+  waterTint: WaterTintId;
+  environment: LoungeEnvironmentId;
+  loungeTheme: LoungeThemeId;
+  customization: HookahCustomization;
+  createdAt: number;
+}
+
+export interface AchievementSpec {
+  id: string;
+  title: string;
+  description: string;
+  rewardCash: number;
+  rewardXp: number;
+}
+
+export interface DailyChallengeItem {
+  id: string;
+  title: string;
+  description: string;
+  target: number;
+  progress: number;
+  completed: boolean;
+  rewardCash: number;
+  rewardXp: number;
+  metric: 'puffs' | 'orings' | 'orders' | 'mixes' | 'rooftop-rain';
+}
+
+export interface AudioSettings {
+  master: number;
+  music: number;
+  sfx: number;
+  ambience: number;
+}
+
+export interface EnginePerfMetrics {
+  fps: number;
+  avgFrameMs: number;
+  frameP95Ms: number;
+  onePercentLowFps: number;
+  memoryMb: number | null;
+  drawCalls: number;
+  triangles: number;
+  activeTier: 'low' | 'medium' | 'high';
+  pixelRatio: number;
+}
+
 export interface HookahSessionState {
   stage: StageId;
   selectedHookahId: HookahId;
@@ -307,6 +397,12 @@ export interface HookahSessionState {
   sessionPuffs: number;
   bowlHeat: number;
   loungeTheme: LoungeThemeId;
+  loungeEnvironment: LoungeEnvironmentId;
+  cameraMode: CameraMode;
+  timeOfDay: TimeOfDayId;
+  weatherMode: WeatherModeId;
+  hazeDensity: number; // 0..100
+  customization: HookahCustomization;
   oRingCount: number;
   oRingStreak: number;
 }

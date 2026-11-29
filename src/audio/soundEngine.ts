@@ -1,15 +1,39 @@
 // Procedural Web Audio API sound engine for Royal Majlis 3D Hookah Lounge
-// Synthesizes ambient lo-fi lounge music and hyper-detailed ASMR stage SFX.
+// Synthesizes ambient lo-fi lounge music, spatial ASMR stage SFX, and rain/room ambience.
+
+import { AudioSettings, WeatherModeId } from '../types/hookah';
 
 class LoungeSoundEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private musicGain: GainNode | null = null;
   private sfxGain: GainNode | null = null;
+  private ambienceGain: GainNode | null = null;
+
+  private settings: AudioSettings = {
+    master: 0.85,
+    music: 0.55,
+    sfx: 0.85,
+    ambience: 0.5,
+  };
 
   private musicPlaying = false;
   private musicTimer: number | null = null;
   private chordStep = 0;
+
+  private weatherMode: WeatherModeId = 'clear';
+  private roomAmbienceEnabled = false;
+  private rainNodes: {
+    source: AudioBufferSourceNode;
+    filter: BiquadFilterNode;
+    gain: GainNode;
+    dropTimer: number;
+  } | null = null;
+  private roomNodes: {
+    source: AudioBufferSourceNode;
+    filter: BiquadFilterNode;
+    gain: GainNode;
+  } | null = null;
 
   private inhaleNodes: {
     source: AudioBufferSourceNode;
@@ -30,18 +54,22 @@ class LoungeSoundEngine {
       this.ctx = new AudioCtx();
 
       this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = 0.85;
+      this.masterGain.gain.value = this.settings.master;
       this.masterGain.connect(this.ctx.destination);
 
       this.musicGain = this.ctx.createGain();
-      this.musicGain.gain.value = 0.22;
+      this.musicGain.gain.value = this.settings.music * 0.36;
       this.musicGain.connect(this.masterGain);
 
       this.sfxGain = this.ctx.createGain();
-      this.sfxGain.gain.value = 0.78;
+      this.sfxGain.gain.value = this.settings.sfx * 0.92;
       this.sfxGain.connect(this.masterGain);
 
-      this.noiseBuffer = this.createNoiseBuffer(this.ctx, 2.5);
+      this.ambienceGain = this.ctx.createGain();
+      this.ambienceGain.gain.value = this.settings.ambience * 0.42;
+      this.ambienceGain.connect(this.masterGain);
+
+      this.noiseBuffer = this.createNoiseBuffer(this.ctx, 3.0);
     }
 
     if (this.ctx.state === 'suspended') {
@@ -54,10 +82,41 @@ class LoungeSoundEngine {
     const length = Math.floor(ctx.sampleRate * seconds);
     const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
     const data = buffer.getChannelData(0);
+    let lastOut = 0;
     for (let i = 0; i < length; i++) {
-      data[i] = Math.random() * 2 - 1;
+      const white = Math.random() * 2 - 1;
+      // Subtle pink-ish warmth blended with crisp white noise
+      lastOut = (lastOut + 0.08 * white) / 1.08;
+      data[i] = white * 0.65 + lastOut * 1.4;
     }
     return buffer;
+  }
+
+  private connectWithPan(node: AudioNode, pan = 0): void {
+    if (!this.ctx || !this.sfxGain) return;
+    const clampedPan = Math.max(-0.95, Math.min(0.95, pan));
+    if (typeof this.ctx.createStereoPanner === 'function' && Math.abs(clampedPan) > 0.02) {
+      const panner = this.ctx.createStereoPanner();
+      panner.pan.value = clampedPan;
+      node.connect(panner);
+      panner.connect(this.sfxGain);
+    } else {
+      node.connect(this.sfxGain);
+    }
+  }
+
+  public getVolumes(): AudioSettings {
+    return { ...this.settings };
+  }
+
+  public setVolumes(next: AudioSettings): void {
+    this.settings = { ...next };
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    this.masterGain?.gain.setTargetAtTime(next.master, now, 0.04);
+    this.musicGain?.gain.setTargetAtTime(next.music * 0.36, now, 0.05);
+    this.sfxGain?.gain.setTargetAtTime(next.sfx * 0.92, now, 0.04);
+    this.ambienceGain?.gain.setTargetAtTime(next.ambience * 0.42, now, 0.06);
   }
 
   public isMusicActive(): boolean {
@@ -67,8 +126,10 @@ class LoungeSoundEngine {
   public toggleMusic(): boolean {
     if (this.musicPlaying) {
       this.stopMusic();
+      this.setRoomAmbience(false);
     } else {
       this.startMusic();
+      this.setRoomAmbience(true);
     }
     return this.musicPlaying;
   }
@@ -86,6 +147,156 @@ class LoungeSoundEngine {
       window.clearTimeout(this.musicTimer);
       this.musicTimer = null;
     }
+  }
+
+  public setRoomAmbience(enabled: boolean): void {
+    this.roomAmbienceEnabled = enabled;
+    if (!enabled) {
+      if (this.roomNodes && this.ctx) {
+        const { source, gain } = this.roomNodes;
+        const now = this.ctx.currentTime;
+        gain.gain.setTargetAtTime(0.0001, now, 0.15);
+        try {
+          source.stop(now + 0.45);
+        } catch {
+          // ignore
+        }
+        this.roomNodes = null;
+      }
+      return;
+    }
+
+    if (this.roomNodes) return;
+    const ctx = this.ensureContext();
+    if (!ctx || !this.ambienceGain || !this.noiseBuffer) return;
+
+    const now = ctx.currentTime;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    src.loop = true;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(340, now);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.11, now + 0.6);
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.ambienceGain);
+    src.start(now);
+
+    this.roomNodes = { source: src, filter, gain };
+  }
+
+  public syncWeatherAmbience(weather: WeatherModeId, userInteracted = false): void {
+    const prev = this.weatherMode;
+    this.weatherMode = weather;
+    if (weather === 'clear') {
+      if (this.rainNodes && this.ctx) {
+        const { source, gain, dropTimer } = this.rainNodes;
+        window.clearInterval(dropTimer);
+        const now = this.ctx.currentTime;
+        gain.gain.setTargetAtTime(0.0001, now, 0.15);
+        try {
+          source.stop(now + 0.5);
+        } catch {
+          // ignore
+        }
+        this.rainNodes = null;
+      }
+      return;
+    }
+
+    // Avoid creating AudioContext before user gesture unless already running
+    if (!this.ctx && !userInteracted && !this.musicPlaying && !this.roomAmbienceEnabled) {
+      return;
+    }
+    const ctx = this.ensureContext();
+    if (!ctx || !this.ambienceGain || !this.noiseBuffer) return;
+
+    const targetGain = weather === 'storm' ? 0.34 : 0.2;
+    const targetCutoff = weather === 'storm' ? 1650 : 1180;
+
+    if (this.rainNodes) {
+      const now = ctx.currentTime;
+      this.rainNodes.filter.frequency.setTargetAtTime(targetCutoff, now, 0.25);
+      this.rainNodes.gain.gain.setTargetAtTime(targetGain, now, 0.25);
+      return;
+    }
+
+    if (prev !== weather || !this.rainNodes) {
+      const now = ctx.currentTime;
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      src.loop = true;
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(targetCutoff, now);
+      filter.Q.value = 0.7;
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(targetGain, now + 0.5);
+
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.ambienceGain);
+      src.start(now);
+
+      const dropTimer = window.setInterval(() => {
+        if (!this.ctx || !this.ambienceGain || this.weatherMode === 'clear') return;
+        const t = this.ctx.currentTime;
+        const osc = this.ctx.createOscillator();
+        const dGain = this.ctx.createGain();
+        osc.type = 'sine';
+        const f = 900 + Math.random() * 1400;
+        osc.frequency.setValueAtTime(f, t);
+        osc.frequency.exponentialRampToValueAtTime(f * 0.6, t + 0.04);
+        dGain.gain.setValueAtTime(0.025, t);
+        dGain.gain.exponentialRampToValueAtTime(0.0004, t + 0.045);
+
+        if (typeof this.ctx.createStereoPanner === 'function') {
+          const panner = this.ctx.createStereoPanner();
+          panner.pan.value = (Math.random() - 0.5) * 1.5;
+          osc.connect(dGain);
+          dGain.connect(panner);
+          panner.connect(this.ambienceGain);
+        } else {
+          osc.connect(dGain);
+          dGain.connect(this.ambienceGain);
+        }
+        osc.start(t);
+        osc.stop(t + 0.05);
+      }, 280);
+
+      this.rainNodes = { source: src, filter, gain, dropTimer };
+    }
+  }
+
+  public playDistantThunder(): void {
+    if (!this.ctx || !this.ambienceGain || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(160, now);
+    lp.frequency.exponentialRampToValueAtTime(55, now + 2.2);
+
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.32, now + 0.25);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 2.4);
+
+    src.connect(lp);
+    lp.connect(gain);
+    gain.connect(this.ambienceGain);
+    src.start(now, 0, 2.45);
   }
 
   private scheduleChordCycle(): void {
@@ -149,7 +360,7 @@ class LoungeSoundEngine {
     this.musicTimer = window.setTimeout(() => this.scheduleChordCycle(), 3500);
   }
 
-  public playGlassClink(): void {
+  public playGlassClink(pan = 0): void {
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain) return;
     const now = ctx.currentTime;
@@ -162,13 +373,13 @@ class LoungeSoundEngine {
       gain.gain.setValueAtTime(0.09 / (i + 1), now);
       gain.gain.exponentialRampToValueAtTime(0.0005, now + 0.36 - i * 0.06);
       osc.connect(gain);
-      gain.connect(this.sfxGain!);
+      this.connectWithPan(gain, pan);
       osc.start(now);
       osc.stop(now + 0.4);
     });
   }
 
-  public playWaterFill(): void {
+  public playWaterFill(pan = 0): void {
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain || !this.noiseBuffer) return;
     const now = ctx.currentTime;
@@ -188,7 +399,7 @@ class LoungeSoundEngine {
 
     src.connect(filter);
     filter.connect(gain);
-    gain.connect(this.sfxGain);
+    this.connectWithPan(gain, pan);
     src.start(now);
     src.stop(now + 1.0);
 
@@ -203,13 +414,13 @@ class LoungeSoundEngine {
       bGain.gain.setValueAtTime(0.06, t);
       bGain.gain.exponentialRampToValueAtTime(0.001, t + 0.08);
       osc.connect(bGain);
-      bGain.connect(this.sfxGain);
+      this.connectWithPan(bGain, pan);
       osc.start(t);
       osc.stop(t + 0.09);
     }
   }
 
-  public playGrommetSnap(): void {
+  public playGrommetSnap(pan = 0): void {
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain) return;
     const now = ctx.currentTime;
@@ -222,7 +433,7 @@ class LoungeSoundEngine {
     gain.gain.setValueAtTime(0.24, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
     osc.connect(gain);
-    gain.connect(this.sfxGain);
+    this.connectWithPan(gain, pan);
     osc.start(now);
     osc.stop(now + 0.15);
 
@@ -233,12 +444,12 @@ class LoungeSoundEngine {
     rGain.gain.setValueAtTime(0.08, now + 0.03);
     rGain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
     ring.connect(rGain);
-    rGain.connect(this.sfxGain);
+    this.connectWithPan(rGain, pan);
     ring.start(now + 0.03);
     ring.stop(now + 0.32);
   }
 
-  public playTobaccoPinch(): void {
+  public playTobaccoPinch(pan = 0): void {
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain || !this.noiseBuffer) return;
     const now = ctx.currentTime;
@@ -257,11 +468,11 @@ class LoungeSoundEngine {
 
     src.connect(filter);
     filter.connect(gain);
-    gain.connect(this.sfxGain);
+    this.connectWithPan(gain, pan);
     src.start(now, Math.random() * 0.5, 0.2);
   }
 
-  public playFoilCrinkle(): void {
+  public playFoilCrinkle(pan = 0): void {
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain || !this.noiseBuffer) return;
     const now = ctx.currentTime;
@@ -281,12 +492,12 @@ class LoungeSoundEngine {
 
       src.connect(hp);
       hp.connect(gain);
-      gain.connect(this.sfxGain);
+      this.connectWithPan(gain, pan);
       src.start(t, Math.random() * 0.8, 0.1);
     }
   }
 
-  public playNeedlePoke(): void {
+  public playNeedlePoke(pan = 0): void {
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain) return;
     const now = ctx.currentTime;
@@ -301,12 +512,12 @@ class LoungeSoundEngine {
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.05);
 
     osc.connect(gain);
-    gain.connect(this.sfxGain);
+    this.connectWithPan(gain, pan);
     osc.start(now);
     osc.stop(now + 0.055);
   }
 
-  public playCoalClack(): void {
+  public playCoalClack(pan = -0.35): void {
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain) return;
     const now = ctx.currentTime;
@@ -319,12 +530,12 @@ class LoungeSoundEngine {
     gain.gain.setValueAtTime(0.18, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.07);
     osc.connect(gain);
-    gain.connect(this.sfxGain);
+    this.connectWithPan(gain, pan);
     osc.start(now);
     osc.stop(now + 0.08);
   }
 
-  public playCoalSizzle(quickLight = false): void {
+  public playCoalSizzle(quickLight = false, pan = -0.45): void {
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain || !this.noiseBuffer) return;
     const now = ctx.currentTime;
@@ -343,11 +554,11 @@ class LoungeSoundEngine {
 
     src.connect(bp);
     bp.connect(gain);
-    gain.connect(this.sfxGain);
+    this.connectWithPan(gain, pan);
     src.start(now, Math.random() * 0.4, 0.75);
   }
 
-  public startInhaleBubble(): void {
+  public startInhaleBubble(pan = 0.08): void {
     if (this.inhaleNodes) return;
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain || !this.noiseBuffer) return;
@@ -368,7 +579,7 @@ class LoungeSoundEngine {
 
     src.connect(filter);
     filter.connect(gain);
-    gain.connect(this.sfxGain);
+    this.connectWithPan(gain, pan);
     src.start(now);
 
     const bubbleTimer = window.setInterval(() => {
@@ -383,7 +594,7 @@ class LoungeSoundEngine {
       bGain.gain.setValueAtTime(0.11, t);
       bGain.gain.exponentialRampToValueAtTime(0.001, t + 0.065);
       bOsc.connect(bGain);
-      bGain.connect(this.sfxGain);
+      this.connectWithPan(bGain, (Math.random() - 0.5) * 0.15);
       bOsc.start(t);
       bOsc.stop(t + 0.07);
     }, 62);
@@ -407,7 +618,7 @@ class LoungeSoundEngine {
     this.inhaleNodes = null;
   }
 
-  public playExhaleWhoosh(): void {
+  public playExhaleWhoosh(pan = 0.42): void {
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain || !this.noiseBuffer) return;
     const now = ctx.currentTime;
@@ -427,7 +638,7 @@ class LoungeSoundEngine {
 
     src.connect(lp);
     lp.connect(gain);
-    gain.connect(this.sfxGain);
+    this.connectWithPan(gain, pan);
     src.start(now, 0, 1.3);
   }
 
@@ -436,24 +647,26 @@ class LoungeSoundEngine {
     if (!ctx || !this.sfxGain || !this.noiseBuffer) return;
     const now = ctx.currentTime;
 
-    const src = ctx.createBufferSource();
-    src.buffer = this.noiseBuffer;
+    [-0.35, 0.35].forEach((panSide) => {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer!;
 
-    const bp = ctx.createBiquadFilter();
-    bp.type = 'bandpass';
-    bp.frequency.setValueAtTime(1750, now);
-    bp.frequency.exponentialRampToValueAtTime(540, now + 0.42);
-    bp.Q.value = 1.7;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(1750, now);
+      bp.frequency.exponentialRampToValueAtTime(540, now + 0.42);
+      bp.Q.value = 1.7;
 
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(0.22, now + 0.03);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.48);
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.13, now + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.48);
 
-    src.connect(bp);
-    bp.connect(gain);
-    gain.connect(this.sfxGain);
-    src.start(now, 0.2, 0.5);
+      src.connect(bp);
+      bp.connect(gain);
+      this.connectWithPan(gain, panSide);
+      src.start(now, 0.2, 0.5);
+    });
   }
 
   public playDiscoveryChime(): void {
@@ -471,13 +684,13 @@ class LoungeSoundEngine {
       gain.gain.linearRampToValueAtTime(0.09, t + 0.02);
       gain.gain.exponentialRampToValueAtTime(0.0006, t + 0.65);
       osc.connect(gain);
-      gain.connect(this.sfxGain!);
+      this.connectWithPan(gain, (idx - 1.5) * 0.18);
       osc.start(t);
       osc.stop(t + 0.7);
     });
   }
 
-  public playRingPop(): void {
+  public playRingPop(pan = 0.36): void {
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain) return;
     const now = ctx.currentTime;
@@ -493,13 +706,13 @@ class LoungeSoundEngine {
       gain.gain.linearRampToValueAtTime(0.14, t + 0.015);
       gain.gain.exponentialRampToValueAtTime(0.001, t + 0.09);
       osc.connect(gain);
-      gain.connect(this.sfxGain);
+      this.connectWithPan(gain, pan);
       osc.start(t);
       osc.stop(t + 0.1);
     }
   }
 
-  public playDropSplash(): void {
+  public playDropSplash(pan = 0): void {
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain) return;
     const now = ctx.currentTime;
@@ -511,7 +724,7 @@ class LoungeSoundEngine {
     gain.gain.setValueAtTime(0.12, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
     osc.connect(gain);
-    gain.connect(this.sfxGain);
+    this.connectWithPan(gain, pan);
     osc.start(now);
     osc.stop(now + 0.15);
   }

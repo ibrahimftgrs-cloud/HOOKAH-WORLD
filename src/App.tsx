@@ -3,41 +3,99 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { Award, Palette, RotateCcw, Sparkles, Star, Volume2, VolumeX } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Activity,
+  Award,
+  Eye,
+  Palette,
+  RotateCcw,
+  Sliders,
+  Sparkles,
+  Star,
+  Trophy,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
 import { soundEngine } from './audio/soundEngine';
 import { RecipeBookModal, VipOrderTicketCard } from './components/CareerAndRecipeOverlays';
 import { LoungeControlDock } from './components/LoungeControlDock';
 import {
+  AudioMixerModal,
+  PerfMonitorOverlay,
+  StudioEnvironmentModal,
+  WorkshopProgressionModal,
+} from './components/LoungeModals';
+import {
+  ACHIEVEMENTS,
   COALS,
   detectSecretMix,
   evaluateVipOrder,
+  generateDailyChallenges,
   generateVipOrder,
-  LOUNGE_THEMES,
+  getPlayerRank,
+  LOUNGE_ENVIRONMENTS,
   SECRET_MIXES,
 } from './data/loungeData';
-import { HookahLoungeEngine } from './three/HookahLoungeEngine';
+import { HookahInspectView, HookahLoungeEngine } from './three/HookahLoungeEngine';
 import {
+  AudioSettings,
   BowlId,
+  CameraMode,
   CareerProgress,
   CoalPieceState,
   CoalTypeId,
   CustomMixRecipe,
+  DailyChallengeItem,
+  EnginePerfMetrics,
   FlavourId,
   FoilHole,
   GameMode,
+  HookahCustomization,
   HookahSessionState,
+  LoungeEnvironmentId,
   LoungeThemeId,
   OrderEvaluationResult,
+  QualityPresetId,
+  SavedSetupPreset,
   StageId,
+  TimeOfDayId,
   VipOrderTicket,
+  WeatherModeId,
 } from './types/hookah';
 
 const STORAGE_KEYS = {
   discovered: 'rm3d_discovered_mixes_v1',
   custom: 'rm3d_custom_mixes_v1',
   career: 'rm3d_career_progress_v1',
+  customization: 'rm3d_customization_v1',
+  presets: 'rm3d_presets_v1',
+  achievements: 'rm3d_achievements_v1',
+  daily: 'rm3d_daily_v1',
+  audio: 'rm3d_audio_v1',
+  quality: 'rm3d_quality_v1',
 };
+
+const DEFAULT_CUSTOMIZATION: HookahCustomization = {
+  stemFinish: 'default',
+  hoseStyle: 'classic-black',
+  mouthpieceFinish: 'match-stem',
+};
+
+const DEFAULT_AUDIO: AudioSettings = {
+  master: 0.85,
+  music: 0.55,
+  sfx: 0.85,
+  ambience: 0.5,
+};
+
+function getTodayDateKey(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
 
 const STAGE_LABELS = [
   { id: 1 as const, short: 'Hookahs' },
@@ -60,7 +118,20 @@ function createCoalsForType(coalTypeId: CoalTypeId): CoalPieceState[] {
   }));
 }
 
-function createInitialState(theme: LoungeThemeId = 'royal-gold'): HookahSessionState {
+function createInitialState(
+  overrides?: Partial<
+    Pick<
+      HookahSessionState,
+      | 'loungeTheme'
+      | 'loungeEnvironment'
+      | 'cameraMode'
+      | 'timeOfDay'
+      | 'weatherMode'
+      | 'hazeDensity'
+      | 'customization'
+    >
+  >
+): HookahSessionState {
   return {
     stage: 1,
     selectedHookahId: 'khalil-kamanja',
@@ -81,7 +152,13 @@ function createInitialState(theme: LoungeThemeId = 'royal-gold'): HookahSessionS
     coalPlacementMode: 'balanced',
     sessionPuffs: 0,
     bowlHeat: 158,
-    loungeTheme: theme,
+    loungeTheme: overrides?.loungeTheme ?? 'royal-gold',
+    loungeEnvironment: overrides?.loungeEnvironment ?? 'modern-luxury',
+    cameraMode: overrides?.cameraMode ?? 'third-person',
+    timeOfDay: overrides?.timeOfDay ?? 'night',
+    weatherMode: overrides?.weatherMode ?? 'clear',
+    hazeDensity: overrides?.hazeDensity ?? 35,
+    customization: overrides?.customization ?? DEFAULT_CUSTOMIZATION,
     oRingCount: 0,
     oRingStreak: 0,
   };
@@ -96,12 +173,52 @@ function readJsonStorage<T>(key: string, fallback: T): T {
   }
 }
 
+const PerfToggleButton: React.FC<{
+  open: boolean;
+  subscribePerf: (listener: (metrics: EnginePerfMetrics) => void) => () => void;
+  onToggle: () => void;
+}> = React.memo(({ open, subscribePerf, onToggle }) => {
+  const [fps, setFps] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!open) {
+      setFps(null);
+      return;
+    }
+    return subscribePerf((m) => setFps(m.fps));
+  }, [open, subscribePerf]);
+
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      title="Toggle Real-Time FPS & Render Quality HUD"
+      className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-2 text-xs font-medium whitespace-nowrap shrink-0 ${
+        open
+          ? 'border-emerald-400/60 bg-emerald-950/90 text-emerald-200'
+          : 'border-white/15 bg-[#121214]/94 text-stone-300 hover:bg-white/10'
+      }`}
+    >
+      <Activity className="h-3.5 w-3.5" />
+      {open && fps !== null && <span className="font-mono-tabular text-[11px]">{fps}</span>}
+    </button>
+  );
+});
+
 export default function App() {
-  const [session, setSession] = useState<HookahSessionState>(() => createInitialState('royal-gold'));
+  const [session, setSession] = useState<HookahSessionState>(() =>
+    createInitialState({
+      customization: readJsonStorage<HookahCustomization>(
+        STORAGE_KEYS.customization,
+        DEFAULT_CUSTOMIZATION
+      ),
+    })
+  );
   const [gameMode, setGameMode] = useState<GameMode>('free');
   const [musicOn, setMusicOn] = useState(false);
   const [isInhaling, setIsInhaling] = useState(false);
-  const [smokeCharge, setSmokeCharge] = useState(0);
+  const [inspectView, setInspectView] = useState<HookahInspectView>('full');
+  const [inspectSpin, setInspectSpin] = useState(true);
 
   // Career State
   const [career, setCareer] = useState<CareerProgress>(() =>
@@ -129,16 +246,62 @@ export default function App() {
     null
   );
 
+  // Phases 3-8 Modals, Progression, Audio & Perf State
+  const [studioOpen, setStudioOpen] = useState(false);
+  const [workshopOpen, setWorkshopOpen] = useState(false);
+  const [audioOpen, setAudioOpen] = useState(false);
+  const [perfOpen, setPerfOpen] = useState(false);
+  const perfSubscribersRef = useRef(new Set<(metrics: EnginePerfMetrics) => void>());
+  const subscribePerf = useCallback((listener: (metrics: EnginePerfMetrics) => void) => {
+    perfSubscribersRef.current.add(listener);
+    return () => {
+      perfSubscribersRef.current.delete(listener);
+    };
+  }, []);
+
+  const [qualityPreset, setQualityPreset] = useState<QualityPresetId>(() =>
+    readJsonStorage<QualityPresetId>(STORAGE_KEYS.quality, 'auto')
+  );
+  const [audioSettings, setAudioSettings] = useState<AudioSettings>(() =>
+    readJsonStorage<AudioSettings>(STORAGE_KEYS.audio, DEFAULT_AUDIO)
+  );
+  const [savedPresets, setSavedPresets] = useState<SavedSetupPreset[]>(() =>
+    readJsonStorage<SavedSetupPreset[]>(STORAGE_KEYS.presets, [])
+  );
+  const [unlockedAchievementIds, setUnlockedAchievementIds] = useState<string[]>(() =>
+    readJsonStorage<string[]>(STORAGE_KEYS.achievements, [])
+  );
+  const [dailyState, setDailyState] = useState<{ dateKey: string; items: DailyChallengeItem[] }>(
+    () => {
+      const today = getTodayDateKey();
+      const stored = readJsonStorage<{ dateKey: string; items: DailyChallengeItem[] } | null>(
+        STORAGE_KEYS.daily,
+        null
+      );
+      if (stored && stored.dateKey === today && Array.isArray(stored.items) && stored.items.length) {
+        return stored;
+      }
+      return { dateKey: today, items: generateDailyChallenges(today) };
+    }
+  );
+  const [achievementToast, setAchievementToast] = useState<{
+    title: string;
+    rewardCash: number;
+    rewardXp: number;
+  } | null>(null);
+
+  const userInteractedRef = useRef(false);
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<HookahLoungeEngine | null>(null);
 
   const inhalingRef = useRef(false);
   const chargeRef = useRef(0);
+  const smokeChargeBarRef = useRef<HTMLDivElement | null>(null);
   const lastExhaleAtRef = useRef(0);
   const sessionRef = useRef(session);
   sessionRef.current = session;
 
-  // Persist career, discovered mixes, and custom mixes
+  // Persist career, discovered mixes, custom mixes, presets, achievements, daily, audio & quality
   useEffect(() => {
     try {
       window.localStorage.setItem(STORAGE_KEYS.career, JSON.stringify(career));
@@ -163,6 +326,234 @@ export default function App() {
     }
   }, [customMixes]);
 
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_KEYS.customization, JSON.stringify(session.customization));
+    } catch {
+      // Ignore
+    }
+  }, [session.customization]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_KEYS.presets, JSON.stringify(savedPresets));
+    } catch {
+      // Ignore
+    }
+  }, [savedPresets]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_KEYS.achievements, JSON.stringify(unlockedAchievementIds));
+    } catch {
+      // Ignore
+    }
+  }, [unlockedAchievementIds]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_KEYS.daily, JSON.stringify(dailyState));
+    } catch {
+      // Ignore
+    }
+  }, [dailyState]);
+
+  useEffect(() => {
+    soundEngine.setVolumes(audioSettings);
+    try {
+      window.localStorage.setItem(STORAGE_KEYS.audio, JSON.stringify(audioSettings));
+    } catch {
+      // Ignore
+    }
+  }, [audioSettings]);
+
+  useEffect(() => {
+    engineRef.current?.setQualityPreset(qualityPreset);
+    try {
+      window.localStorage.setItem(STORAGE_KEYS.quality, JSON.stringify(qualityPreset));
+    } catch {
+      // Ignore
+    }
+  }, [qualityPreset]);
+
+  useEffect(() => {
+    soundEngine.syncWeatherAmbience(session.weatherMode, userInteractedRef.current);
+  }, [session.weatherMode]);
+
+  const advanceDailyMetric = useCallback(
+    (metric: DailyChallengeItem['metric'], amount = 1) => {
+      setDailyState((prev) => {
+        const today = getTodayDateKey();
+        const baseItems =
+          prev.dateKey === today ? prev.items : generateDailyChallenges(today);
+        let cashReward = 0;
+        let xpReward = 0;
+        let changed = false;
+
+        const nextItems = baseItems.map((item) => {
+          if (item.metric !== metric || item.completed) return item;
+          const nextProg = Math.min(item.target, item.progress + amount);
+          const nowDone = nextProg >= item.target;
+          changed = true;
+          if (nowDone) {
+            cashReward += item.rewardCash;
+            xpReward += item.rewardXp;
+          }
+          return { ...item, progress: nextProg, completed: nowDone };
+        });
+
+        if (!changed && prev.dateKey === today) return prev;
+        if (cashReward > 0 || xpReward > 0) {
+          soundEngine.playDiscoveryChime();
+          setCareer((c) => ({
+            ...c,
+            cash: c.cash + cashReward,
+            reputationXp: c.reputationXp + xpReward,
+          }));
+        }
+        return { dateKey: today, items: nextItems };
+      });
+    },
+    []
+  );
+
+  // Evaluate Achievements
+  useEffect(() => {
+    const candidates: Array<{ id: string; met: boolean }> = [
+      { id: 'first-cloud', met: session.sessionPuffs >= 1 },
+      { id: 'ring-master', met: session.oRingStreak >= 3 },
+      { id: 'secret-alchemist', met: discoveredMixIds.length >= 3 },
+      { id: 'house-sommelier', met: customMixes.length >= 1 },
+      { id: 'vip-host', met: career.ordersServed >= 3 },
+      {
+        id: 'rainy-rooftop',
+        met:
+          session.sessionPuffs >= 1 &&
+          session.loungeEnvironment === 'city-rooftop' &&
+          session.weatherMode !== 'clear',
+      },
+      {
+        id: 'majlis-tradition',
+        met: session.sessionPuffs >= 1 && session.loungeEnvironment === 'arabic-majlis',
+      },
+      { id: 'heat-whisperer', met: session.sessionPuffs >= 15 },
+    ];
+
+    const newlyUnlocked = candidates
+      .filter((c) => c.met && !unlockedAchievementIds.includes(c.id))
+      .map((c) => ACHIEVEMENTS.find((a) => a.id === c.id))
+      .filter((a): a is NonNullable<typeof a> => Boolean(a));
+
+    if (newlyUnlocked.length === 0) return;
+
+    const totalCash = newlyUnlocked.reduce((sum, a) => sum + a.rewardCash, 0);
+    const totalXp = newlyUnlocked.reduce((sum, a) => sum + a.rewardXp, 0);
+
+    setUnlockedAchievementIds((prev) => [
+      ...prev,
+      ...newlyUnlocked.map((a) => a.id).filter((id) => !prev.includes(id)),
+    ]);
+    setCareer((c) => ({
+      ...c,
+      cash: c.cash + totalCash,
+      reputationXp: c.reputationXp + totalXp,
+    }));
+    soundEngine.playDiscoveryChime();
+    setAchievementToast({
+      title: newlyUnlocked[0].title,
+      rewardCash: totalCash,
+      rewardXp: totalXp,
+    });
+  }, [
+    session.sessionPuffs,
+    session.oRingStreak,
+    session.loungeEnvironment,
+    session.weatherMode,
+    discoveredMixIds.length,
+    customMixes.length,
+    career.ordersServed,
+    unlockedAchievementIds,
+  ]);
+
+  // Auto-hide achievement toast
+  useEffect(() => {
+    if (!achievementToast) return;
+    const t = window.setTimeout(() => setAchievementToast(null), 4200);
+    return () => window.clearTimeout(t);
+  }, [achievementToast]);
+
+  // Fast-Puff Inhale Charge (~0.85s to 100% peak lungful!)
+  const startInhale = useCallback(() => {
+    userInteractedRef.current = true;
+    if (sessionRef.current.stage !== 6 || inhalingRef.current) return;
+    inhalingRef.current = true;
+    setIsInhaling(true);
+    engineRef.current?.setInhaling(true);
+    soundEngine.startInhaleBubble(0.08);
+  }, []);
+
+  const stopInhale = useCallback(() => {
+    if (!inhalingRef.current) return;
+    inhalingRef.current = false;
+    setIsInhaling(false);
+    engineRef.current?.setInhaling(false);
+    soundEngine.stopInhaleBubble();
+
+    const charged = chargeRef.current;
+    if (charged >= 10) {
+      soundEngine.playExhaleWhoosh(0.42);
+      lastExhaleAtRef.current = Date.now();
+      engineRef.current?.triggerExhaleClouds(Math.max(0.45, charged / 100));
+      advanceDailyMetric('puffs', 1);
+      if (
+        sessionRef.current.loungeEnvironment === 'city-rooftop' &&
+        sessionRef.current.weatherMode !== 'clear'
+      ) {
+        advanceDailyMetric('rooftop-rain', 1);
+      }
+      setSession((prev) => {
+        const coalSpec = COALS.find((c) => c.id === prev.selectedCoalTypeId) ?? COALS[0];
+        const chillOffset = (prev.iceCubesAdded ? 2 : 0) + (prev.mintLemonAdded ? 1 : 0);
+        const heatGain =
+          (prev.coalPlacementMode === 'center'
+            ? 12
+            : prev.coalPlacementMode === 'balanced'
+            ? 6
+            : 2.5) +
+          coalSpec.heatPower * 0.4 -
+          chillOffset;
+
+        return {
+          ...prev,
+          sessionPuffs: prev.sessionPuffs + 1,
+          bowlHeat: Math.min(240, Math.max(95, prev.bowlHeat + heatGain)),
+          coals: prev.coals.map((c) =>
+            c.location === 'bowl'
+              ? { ...c, ashLevel: Math.min(1, c.ashLevel + 0.045 * coalSpec.ashRate) }
+              : c
+          ),
+        };
+      });
+    }
+    chargeRef.current = 0;
+    if (smokeChargeBarRef.current) {
+      smokeChargeBarRef.current.style.transform = 'scaleX(0)';
+    }
+  }, [advanceDailyMetric]);
+
+  const handleTapAsh = useCallback(() => {
+    userInteractedRef.current = true;
+    soundEngine.playCoalClack(0);
+    engineRef.current?.triggerAshTap();
+    setSession((prev) => ({
+      ...prev,
+      bowlHeat: Math.max(115, prev.bowlHeat - 10),
+      coals: prev.coals.map((c) =>
+        c.location === 'bowl' ? { ...c, ashLevel: Math.max(0.08, c.ashLevel - 0.6) } : c
+      ),
+    }));
+  }, []);
+
   // Mount Three.js 3D Engine once
   useEffect(() => {
     const mount = canvasMountRef.current;
@@ -170,14 +561,16 @@ export default function App() {
 
     const engine = new HookahLoungeEngine(mount, sessionRef.current, {
       onFoilPoke: (hole: FoilHole) => {
-        soundEngine.playNeedlePoke();
+        userInteractedRef.current = true;
+        soundEngine.playNeedlePoke(0);
         setSession((prev) => ({
           ...prev,
           foilHoles: [...prev.foilHoles, hole],
         }));
       },
       onBowlClickInStage3: (nx: number, ny: number) => {
-        soundEngine.playTobaccoPinch();
+        userInteractedRef.current = true;
+        soundEngine.playTobaccoPinch(0);
         setSession((prev) => {
           const flav = prev.selectedFlavours[0] ?? 'af-double-apple';
           return {
@@ -191,17 +584,83 @@ export default function App() {
         });
       },
       onSelectBowlInTray: (bowlId: BowlId) => {
-        soundEngine.playGrommetSnap();
+        userInteractedRef.current = true;
+        soundEngine.playGrommetSnap(0);
         setSession((prev) => ({ ...prev, selectedBowlId: bowlId }));
+      },
+      onInspectViewChange: (view: HookahInspectView) => {
+        setInspectView(view);
+        if (view === 'hose') {
+          setInspectSpin(false);
+          engineRef.current?.setInspectSpin(false);
+        }
+      },
+      onVaseClick: () => {
+        userInteractedRef.current = true;
+        soundEngine.playGlassClink(0);
+        soundEngine.playDropSplash(0);
+      },
+      onCoalClickInStage5: (coalId: number) => {
+        userInteractedRef.current = true;
+        const curr = sessionRef.current;
+        const target = curr.coals.find((c) => c.id === coalId);
+        if (!target) return;
+        const spec = COALS.find((c) => c.id === curr.selectedCoalTypeId) ?? COALS[0];
+
+        if (target.location === 'rack') {
+          soundEngine.playCoalClack(-0.42);
+          soundEngine.playCoalSizzle(spec.isQuickLight, -0.45);
+          setSession((prev) => ({
+            ...prev,
+            coals: prev.coals.map((c) =>
+              c.id === coalId ? { ...c, location: 'burner' } : c
+            ),
+          }));
+        } else if (target.location === 'burner' && target.heat >= 95) {
+          soundEngine.playCoalClack(0);
+          soundEngine.playCoalSizzle(false, 0);
+          setSession((prev) => ({
+            ...prev,
+            coals: prev.coals.map((c) =>
+              c.id === coalId ? { ...c, location: 'bowl', heat: 100 } : c
+            ),
+          }));
+        } else if (target.location === 'burner' && target.heat >= 45 && !target.flipped) {
+          soundEngine.playCoalClack(-0.42);
+          setSession((prev) => ({
+            ...prev,
+            coals: prev.coals.map((c) =>
+              c.id === coalId ? { ...c, flipped: true, heat: Math.min(100, c.heat + 12) } : c
+            ),
+          }));
+        }
+      },
+      onBowlCoalTapInStage6: () => {
+        handleTapAsh();
+      },
+      onMouthpieceInhaleStart: () => {
+        startInhale();
+      },
+      onMouthpieceInhaleEnd: () => {
+        stopInhale();
+      },
+      onThunder: () => {
+        soundEngine.playDistantThunder();
+      },
+      onPerfMetrics: (metrics: EnginePerfMetrics) => {
+        if (perfSubscribersRef.current.size > 0) {
+          perfSubscribersRef.current.forEach((listener) => listener(metrics));
+        }
       },
     });
 
+    engine.setQualityPreset(qualityPreset);
     engineRef.current = engine;
     return () => {
       engine.dispose();
       engineRef.current = null;
     };
-  }, []);
+  }, [handleTapAsh, startInhale, stopInhale]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Sync React state changes into the 3D engine
   useEffect(() => {
@@ -241,16 +700,16 @@ export default function App() {
         ...prev,
         coals: prev.coals.map((coal) => {
           if (coal.location !== 'burner' || coal.heat >= 100) return coal;
-          const speedBoost = coalSpec.isQuickLight ? 4.8 : coal.flipped ? 3.5 : 2.4;
+          const speedBoost = coalSpec.isQuickLight ? 9.6 : coal.flipped ? 7.0 : 4.8;
           const nextHeat = Math.min(100, coal.heat + speedBoost);
           return {
             ...coal,
             heat: nextHeat,
-            ashLevel: nextHeat > 70 ? Math.min(1, coal.ashLevel + 0.04) : coal.ashLevel,
+            ashLevel: nextHeat > 70 ? Math.min(1, coal.ashLevel + 0.08) : coal.ashLevel,
           };
         }),
       }));
-    }, 90);
+    }, 180);
 
     return () => window.clearInterval(timer);
   }, [hasHeatingBurnerCoals, session.selectedCoalTypeId]);
@@ -278,56 +737,7 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [session.stage]);
 
-  // Fast-Puff Inhale Charge (~0.85s to 100% peak lungful!)
-  const startInhale = useCallback(() => {
-    if (sessionRef.current.stage !== 6 || inhalingRef.current) return;
-    inhalingRef.current = true;
-    setIsInhaling(true);
-    engineRef.current?.setInhaling(true);
-    soundEngine.startInhaleBubble();
-  }, []);
-
-  const stopInhale = useCallback(() => {
-    if (!inhalingRef.current) return;
-    inhalingRef.current = false;
-    setIsInhaling(false);
-    engineRef.current?.setInhaling(false);
-    soundEngine.stopInhaleBubble();
-
-    const charged = chargeRef.current;
-    if (charged >= 10) {
-      soundEngine.playExhaleWhoosh();
-      lastExhaleAtRef.current = Date.now();
-      engineRef.current?.triggerExhaleClouds(Math.max(0.45, charged / 100));
-      setSession((prev) => {
-        const coalSpec = COALS.find((c) => c.id === prev.selectedCoalTypeId) ?? COALS[0];
-        const chillOffset = (prev.iceCubesAdded ? 2 : 0) + (prev.mintLemonAdded ? 1 : 0);
-        const heatGain =
-          (prev.coalPlacementMode === 'center'
-            ? 12
-            : prev.coalPlacementMode === 'balanced'
-            ? 6
-            : 2.5) +
-          coalSpec.heatPower * 0.4 -
-          chillOffset;
-
-        return {
-          ...prev,
-          sessionPuffs: prev.sessionPuffs + 1,
-          bowlHeat: Math.min(240, Math.max(95, prev.bowlHeat + heatGain)),
-          coals: prev.coals.map((c) =>
-            c.location === 'bowl'
-              ? { ...c, ashLevel: Math.min(1, c.ashLevel + 0.045 * coalSpec.ashRate) }
-              : c
-          ),
-        };
-      });
-    }
-    chargeRef.current = 0;
-    setSmokeCharge(0);
-  }, []);
-
-  // Rapid ~0.85s inhale ramp + auto-exhale at peak charge
+  // Rapid ~0.85s inhale ramp + auto-exhale at peak charge (direct DOM bar transform = 0 React renders)
   useEffect(() => {
     if (!isInhaling) return;
     const interval = window.setInterval(() => {
@@ -336,7 +746,9 @@ export default function App() {
         return;
       }
       chargeRef.current = Math.min(100, chargeRef.current + 5.5);
-      setSmokeCharge(chargeRef.current);
+      if (smokeChargeBarRef.current) {
+        smokeChargeBarRef.current.style.transform = `scaleX(${chargeRef.current / 100})`;
+      }
       if (chargeRef.current >= 100) {
         stopInhale();
       }
@@ -345,9 +757,11 @@ export default function App() {
   }, [isInhaling, stopInhale]);
 
   const handleBlowORings = useCallback(() => {
+    userInteractedRef.current = true;
     if (sessionRef.current.stage !== 6) return;
-    soundEngine.playRingPop();
+    soundEngine.playRingPop(0.36);
     engineRef.current?.triggerSmokeORings();
+    advanceDailyMetric('orings', 1);
     const withinWindow = Date.now() - lastExhaleAtRef.current < 4500;
     lastExhaleAtRef.current = Date.now();
     setSession((prev) => ({
@@ -355,7 +769,7 @@ export default function App() {
       oRingCount: prev.oRingCount + 1,
       oRingStreak: withinWindow ? prev.oRingStreak + 1 : 1,
     }));
-  }, []);
+  }, [advanceDailyMetric]);
 
   // Spacebar Fast-Puff & R Key O-Rings shortcut in Stage 6
   useEffect(() => {
@@ -387,40 +801,72 @@ export default function App() {
   }, [startInhale, stopInhale, handleBlowORings]);
 
   const handleRapidPuff = useCallback(() => {
-    soundEngine.startInhaleBubble();
+    userInteractedRef.current = true;
+    soundEngine.startInhaleBubble(0.08);
     window.setTimeout(() => {
       soundEngine.stopInhaleBubble();
-      soundEngine.playExhaleWhoosh();
+      soundEngine.playExhaleWhoosh(0.42);
       lastExhaleAtRef.current = Date.now();
       engineRef.current?.triggerExhaleClouds(1.0);
+      advanceDailyMetric('puffs', 1);
+      if (
+        sessionRef.current.loungeEnvironment === 'city-rooftop' &&
+        sessionRef.current.weatherMode !== 'clear'
+      ) {
+        advanceDailyMetric('rooftop-rain', 1);
+      }
       setSession((prev) => ({
         ...prev,
         sessionPuffs: prev.sessionPuffs + 1,
         bowlHeat: Math.min(240, prev.bowlHeat + (prev.coalPlacementMode === 'center' ? 9 : 4)),
       }));
     }, 220);
-  }, []);
-
-  const handleTapAsh = useCallback(() => {
-    soundEngine.playCoalClack();
-    engineRef.current?.triggerAshTap();
-    setSession((prev) => ({
-      ...prev,
-      bowlHeat: Math.max(115, prev.bowlHeat - 10),
-      coals: prev.coals.map((c) =>
-        c.location === 'bowl' ? { ...c, ashLevel: Math.max(0.08, c.ashLevel - 0.6) } : c
-      ),
-    }));
-  }, []);
+  }, [advanceDailyMetric]);
 
   const handleToggleMusic = useCallback(() => {
-    setMusicOn(soundEngine.toggleMusic());
+    userInteractedRef.current = true;
+    const active = soundEngine.toggleMusic();
+    setMusicOn(active);
+    soundEngine.syncWeatherAmbience(sessionRef.current.weatherMode, true);
   }, []);
 
   const handleResetSession = useCallback(() => {
     soundEngine.stopInhaleBubble();
-    soundEngine.playGlassClink();
-    setSession((prev) => createInitialState(prev.loungeTheme));
+    soundEngine.playGlassClink(0);
+    setInspectView('full');
+    setInspectSpin(true);
+    engineRef.current?.setInspectSpin(true);
+    setSession((prev) =>
+      createInitialState({
+        loungeTheme: prev.loungeTheme,
+        loungeEnvironment: prev.loungeEnvironment,
+        cameraMode: prev.cameraMode,
+        timeOfDay: prev.timeOfDay,
+        weatherMode: prev.weatherMode,
+        hazeDensity: prev.hazeDensity,
+        customization: prev.customization,
+      })
+    );
+  }, []);
+
+  const handleSelectInspectView = useCallback((view: HookahInspectView) => {
+    setInspectView(view);
+    engineRef.current?.setInspectView(view);
+    if (view === 'hose') {
+      setInspectSpin(false);
+      engineRef.current?.setInspectSpin(false);
+    } else if (view === 'full') {
+      setInspectSpin(true);
+      engineRef.current?.setInspectSpin(true);
+    }
+  }, []);
+
+  const handleToggleInspectSpin = useCallback(() => {
+    setInspectSpin((prev) => {
+      const next = !prev;
+      engineRef.current?.setInspectSpin(next);
+      return next;
+    });
   }, []);
 
   const handleServeVipOrder = useCallback(() => {
@@ -581,8 +1027,8 @@ export default function App() {
 
   const handlePlaceAllCoalsOnBurner = useCallback(() => {
     const spec = COALS.find((c) => c.id === sessionRef.current.selectedCoalTypeId) ?? COALS[0];
-    soundEngine.playCoalClack();
-    soundEngine.playCoalSizzle(spec.isQuickLight);
+    soundEngine.playCoalClack(-0.42);
+    soundEngine.playCoalSizzle(spec.isQuickLight, -0.45);
     setSession((prev) => ({
       ...prev,
       coals: prev.coals.map((c, idx) => ({
@@ -594,7 +1040,7 @@ export default function App() {
   }, []);
 
   const handleFlipCoals = useCallback(() => {
-    soundEngine.playCoalClack();
+    soundEngine.playCoalClack(-0.42);
     setSession((prev) => ({
       ...prev,
       coals: prev.coals.map((c) =>
@@ -606,8 +1052,8 @@ export default function App() {
   }, []);
 
   const handlePlaceCoalsOnBowl = useCallback(() => {
-    soundEngine.playCoalClack();
-    soundEngine.playCoalSizzle();
+    soundEngine.playCoalClack(0);
+    soundEngine.playCoalSizzle(false, 0);
     setSession((prev) => ({
       ...prev,
       coals: prev.coals.map((c) =>
@@ -616,6 +1062,89 @@ export default function App() {
           : c
       ),
     }));
+  }, []);
+
+  const handleToggleCameraMode = useCallback(() => {
+    setSession((prev) => ({
+      ...prev,
+      cameraMode: prev.cameraMode === 'third-person' ? 'first-person' : 'third-person',
+    }));
+  }, []);
+
+  const handleChangeEnvironment = useCallback((loungeEnvironment: LoungeEnvironmentId) => {
+    setSession((prev) => ({ ...prev, loungeEnvironment }));
+  }, []);
+
+  const handleChangeTheme = useCallback((loungeTheme: LoungeThemeId) => {
+    setSession((prev) => ({ ...prev, loungeTheme }));
+  }, []);
+
+  const handleChangeTimeOfDay = useCallback((timeOfDay: TimeOfDayId) => {
+    setSession((prev) => ({ ...prev, timeOfDay }));
+  }, []);
+
+  const handleChangeWeather = useCallback((weatherMode: WeatherModeId) => {
+    userInteractedRef.current = true;
+    setSession((prev) => ({ ...prev, weatherMode }));
+  }, []);
+
+  const handleChangeHaze = useCallback((hazeDensity: number) => {
+    setSession((prev) => ({ ...prev, hazeDensity }));
+  }, []);
+
+  const handleChangeCameraMode = useCallback((cameraMode: CameraMode) => {
+    setSession((prev) => ({ ...prev, cameraMode }));
+  }, []);
+
+  const handleChangeCustomization = useCallback((customization: HookahCustomization) => {
+    soundEngine.playGrommetSnap(0);
+    setSession((prev) => ({ ...prev, customization }));
+  }, []);
+
+  const handleSavePreset = useCallback((name: string) => {
+    const curr = sessionRef.current;
+    const preset: SavedSetupPreset = {
+      id: `preset-${Date.now()}`,
+      name,
+      hookahId: curr.selectedHookahId,
+      bowlId: curr.selectedBowlId,
+      flavours: [...curr.selectedFlavours],
+      coalTypeId: curr.selectedCoalTypeId,
+      iceCubesAdded: curr.iceCubesAdded,
+      mintLemonAdded: curr.mintLemonAdded,
+      ledPuckColor: curr.ledPuckColor,
+      waterTint: curr.waterTint,
+      environment: curr.loungeEnvironment,
+      loungeTheme: curr.loungeTheme,
+      customization: { ...curr.customization },
+      createdAt: Date.now(),
+    };
+    soundEngine.playDiscoveryChime();
+    setSavedPresets((prev) => [preset, ...prev]);
+  }, []);
+
+  const handleLoadPreset = useCallback((preset: SavedSetupPreset) => {
+    soundEngine.playGrommetSnap(0);
+    setSession((prev) => ({
+      ...prev,
+      selectedHookahId: preset.hookahId,
+      selectedBowlId: preset.bowlId,
+      selectedFlavours: preset.flavours.slice(0, 3),
+      selectedCoalTypeId: preset.coalTypeId,
+      coals: createCoalsForType(preset.coalTypeId),
+      iceCubesAdded: preset.iceCubesAdded,
+      mintLemonAdded: preset.mintLemonAdded,
+      ledPuckColor: preset.ledPuckColor,
+      waterTint: preset.waterTint,
+      loungeEnvironment: preset.environment,
+      loungeTheme: preset.loungeTheme,
+      customization: { ...preset.customization },
+      waterFilled: true,
+    }));
+  }, []);
+
+  const handleDeletePreset = useCallback((id: string) => {
+    setSavedPresets((prev) => prev.filter((p) => p.id !== id));
   }, []);
 
   const handleChangeCoalMode = useCallback((mode: HookahSessionState['coalPlacementMode']) => {
@@ -739,53 +1268,84 @@ export default function App() {
           })}
         </nav>
 
-        {/* Top-Right: Lounge Theme Switcher + Audio + Reset */}
-        <div className="pointer-events-auto flex items-center gap-2">
-          <div
-            aria-label="Lounge Atmosphere Theme"
-            className="flex items-center gap-1 rounded-xl border border-white/15 bg-[#121214]/94 p-1"
+        {/* Top-Right: POV + Studio + Workshop + Audio Mixer + Perf HUD + Reset */}
+        <div className="pointer-events-auto flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={handleToggleCameraMode}
+            title="Switch 1st / 3rd Person Perspective"
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-medium whitespace-nowrap shrink-0 ${
+              session.cameraMode === 'first-person'
+                ? 'border-sky-400/70 bg-sky-950/90 text-sky-200'
+                : 'border-white/15 bg-[#121214]/94 text-stone-300 hover:bg-white/10'
+            }`}
           >
-            <Palette className="ml-1 hidden h-3.5 w-3.5 text-amber-300 sm:block" />
-            {LOUNGE_THEMES.map((theme) => (
-              <button
-                key={theme.id}
-                type="button"
-                onClick={() => setSession((prev) => ({ ...prev, loungeTheme: theme.id }))}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[11px] font-medium whitespace-nowrap ${
-                  session.loungeTheme === theme.id
-                    ? 'bg-white/15 text-white'
-                    : 'text-stone-400 hover:text-stone-200'
-                }`}
-              >
-                <span
-                  className="h-2 w-2 rounded-full"
-                  style={{ backgroundColor: theme.swatch }}
-                />
-                {theme.short}
-              </button>
-            ))}
-          </div>
+            <Eye className="h-3.5 w-3.5" />
+            <span className="hidden md:inline">
+              {session.cameraMode === 'first-person' ? '1st POV' : '3rd POV'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setStudioOpen(true)}
+            title="Venue, Weather, Lighting & Time of Day"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-[#121214]/94 px-2.5 py-2 text-xs font-medium text-stone-200 whitespace-nowrap shrink-0 hover:border-amber-400/50 hover:bg-white/10"
+          >
+            <Palette className="h-3.5 w-3.5 text-amber-300" />
+            <span className="hidden lg:inline">
+              {LOUNGE_ENVIRONMENTS.find((e) => e.id === session.loungeEnvironment)?.short ?? 'Studio'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setWorkshopOpen(true)}
+            title="3D Finishes, Saved Presets & Progression"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-[#121214]/94 px-2.5 py-2 text-xs font-medium text-stone-200 whitespace-nowrap shrink-0 hover:border-amber-400/50 hover:bg-white/10"
+          >
+            <Trophy className="h-3.5 w-3.5 text-amber-400" />
+            <span className="hidden md:inline">
+              Lv.{getPlayerRank(career.reputationXp).level}
+            </span>
+          </button>
 
           <button
             type="button"
             onClick={handleToggleMusic}
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium whitespace-nowrap shrink-0 ${
+            title="Toggle Lounge Music & Room Ambience"
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-medium whitespace-nowrap shrink-0 ${
               musicOn
                 ? 'border-amber-400/60 bg-amber-950/90 text-amber-200'
                 : 'border-white/15 bg-[#121214]/94 text-stone-300 hover:bg-white/10'
             }`}
           >
             {musicOn ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
-            <span className="hidden sm:inline">{musicOn ? 'Audio On' : 'Audio Off'}</span>
           </button>
 
           <button
             type="button"
+            onClick={() => setAudioOpen(true)}
+            title="Open Audio & Spatial Sound Mixer"
+            className="inline-flex items-center gap-1 rounded-xl border border-white/15 bg-[#121214]/94 px-2.5 py-2 text-xs font-medium text-stone-300 whitespace-nowrap shrink-0 hover:bg-white/10"
+          >
+            <Sliders className="h-3.5 w-3.5" />
+          </button>
+
+          <PerfToggleButton
+            open={perfOpen}
+            subscribePerf={subscribePerf}
+            onToggle={() => setPerfOpen((p) => !p)}
+          />
+
+          <button
+            type="button"
             onClick={handleResetSession}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-[#121214]/94 px-3 py-2 text-xs font-medium text-stone-300 whitespace-nowrap shrink-0 hover:bg-white/10"
+            title="Reset Current Hookah Session"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-[#121214]/94 px-2.5 py-2 text-xs font-medium text-stone-300 whitespace-nowrap shrink-0 hover:bg-white/10"
           >
             <RotateCcw className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Reset</span>
+            <span className="hidden xl:inline">Reset</span>
           </button>
         </div>
       </header>
@@ -817,6 +1377,80 @@ export default function App() {
         </div>
       )}
 
+      {/* Achievement Unlocked Toast */}
+      {achievementToast && (
+        <div
+          className={`pointer-events-none fixed left-1/2 z-30 -translate-x-1/2 ${
+            discoveryToast ? 'top-28' : 'top-16'
+          }`}
+        >
+          <div className="flex items-center gap-2.5 rounded-xl border border-emerald-400/65 bg-[#0E1612]/96 px-4 py-2.5 shadow-2xl">
+            <Trophy className="h-4 w-4 text-emerald-400" />
+            <div className="text-xs">
+              <span className="font-semibold text-emerald-200">
+                Achievement: {achievementToast.title}
+              </span>
+              <span className="ml-2 text-amber-300">
+                +${achievementToast.rewardCash} · +{achievementToast.rewardXp} XP
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Studio Environment & Atmosphere Modal */}
+      <StudioEnvironmentModal
+        open={studioOpen}
+        environment={session.loungeEnvironment}
+        loungeTheme={session.loungeTheme}
+        timeOfDay={session.timeOfDay}
+        weatherMode={session.weatherMode}
+        hazeDensity={session.hazeDensity}
+        cameraMode={session.cameraMode}
+        onClose={() => setStudioOpen(false)}
+        onChangeEnvironment={handleChangeEnvironment}
+        onChangeTheme={handleChangeTheme}
+        onChangeTimeOfDay={handleChangeTimeOfDay}
+        onChangeWeather={handleChangeWeather}
+        onChangeHaze={handleChangeHaze}
+        onChangeCameraMode={handleChangeCameraMode}
+      />
+
+      {/* Workshop, Presets & Progression Modal */}
+      <WorkshopProgressionModal
+        open={workshopOpen}
+        customization={session.customization}
+        career={career}
+        savedPresets={savedPresets}
+        dailyChallenges={dailyState.items}
+        unlockedAchievementIds={unlockedAchievementIds}
+        onClose={() => setWorkshopOpen(false)}
+        onChangeCustomization={handleChangeCustomization}
+        onSavePreset={handleSavePreset}
+        onLoadPreset={handleLoadPreset}
+        onDeletePreset={handleDeletePreset}
+      />
+
+      {/* Spatial Audio Mixer Modal */}
+      <AudioMixerModal
+        open={audioOpen}
+        audioSettings={audioSettings}
+        musicOn={musicOn}
+        weatherMode={session.weatherMode}
+        onClose={() => setAudioOpen(false)}
+        onChangeAudio={setAudioSettings}
+        onToggleMusic={handleToggleMusic}
+      />
+
+      {/* Real-Time Engine Telemetry & Quality Preset Overlay */}
+      <PerfMonitorOverlay
+        open={perfOpen}
+        subscribePerf={subscribePerf}
+        qualityPreset={qualityPreset}
+        onChangeQuality={setQualityPreset}
+        onClose={() => setPerfOpen(false)}
+      />
+
       {/* Secret Mix & Custom Recipe Book Modal */}
       <RecipeBookModal
         open={recipeBookOpen}
@@ -833,10 +1467,14 @@ export default function App() {
       <LoungeControlDock
         session={session}
         isInhaling={isInhaling}
-        smokeCharge={smokeCharge}
+        smokeChargeBarRef={smokeChargeBarRef}
+        inspectView={inspectView}
+        inspectSpin={inspectSpin}
         discoveredMixCount={discoveredMixIds.length}
         totalSecretMixCount={SECRET_MIXES.length}
         onSelectHookah={handleSelectHookah}
+        onSelectInspectView={handleSelectInspectView}
+        onToggleInspectSpin={handleToggleInspectSpin}
         onToggleIce={handleToggleIce}
         onToggleMintLemon={handleToggleMintLemon}
         onSelectLedPuck={handleSelectLedPuck}

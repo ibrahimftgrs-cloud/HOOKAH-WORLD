@@ -1417,3 +1417,168 @@ export function evaluateVipOrder(
   };
 }
 
+export const LOUNGE_ENVIRONMENTS: Array<{
+  id: import('../types/hookah').LoungeEnvironmentId;
+  name: string;
+  short: string;
+  subtitle: string;
+}> = [
+  {
+    id: 'modern-luxury',
+    name: 'Modern Luxury Lounge',
+    short: 'Luxury Bar',
+    subtitle: 'Smoked mirror bar, brass shelving & moody booths',
+  },
+  {
+    id: 'arabic-majlis',
+    name: 'Traditional Arabic Majlis',
+    short: 'Arabic Majlis',
+    subtitle: 'Carved mashrabiya arches, Persian rugs & brass sconces',
+  },
+  {
+    id: 'city-rooftop',
+    name: 'Skyline City Rooftop',
+    short: 'City Rooftop',
+    subtitle: 'Panoramic skyline lights, pergola festoons & glass terrace',
+  },
+];
+
+export const TIME_OF_DAY_OPTIONS: Array<{
+  id: import('../types/hookah').TimeOfDayId;
+  label: string;
+  swatch: string;
+}> = [
+  { id: 'night', label: 'Midnight', swatch: '#1E1B4B' },
+  { id: 'sunset', label: 'Sunset', swatch: '#EA580C' },
+  { id: 'sunrise', label: 'Sunrise', swatch: '#F59E0B' },
+  { id: 'day', label: 'Daylight', swatch: '#60A5FA' },
+];
+
+export const WEATHER_OPTIONS: Array<{
+  id: import('../types/hookah').WeatherModeId;
+  label: string;
+}> = [
+  { id: 'clear', label: 'Clear Air' },
+  { id: 'rain', label: 'Soft Rain' },
+  { id: 'storm', label: 'Night Storm' },
+];
+
+export const STEM_FINISH_OPTIONS: Array<{
+  id: import('../types/hookah').StemFinishId;
+  label: string;
+  swatch: string;
+  metalness: number;
+  roughness: number;
+  unlockXp: number;
+}> = [
+  { id: 'default', label: 'Factory Original', swatch: '#A1A1AA', metalness: 0.9, roughness: 0.2, unlockXp: 0 },
+  { id: 'brushed-gold', label: '24K Brushed Gold', swatch: '#EAB308', metalness: 0.95, roughness: 0.18, unlockXp: 0 },
+  { id: 'obsidian-matte', label: 'Matte Obsidian', swatch: '#18181B', metalness: 0.62, roughness: 0.45, unlockXp: 0 },
+  { id: 'chrome-steel', label: 'Mirror Chrome', swatch: '#E2E8F0', metalness: 0.98, roughness: 0.1, unlockXp: 100 },
+  { id: 'rose-copper', label: 'Rose Copper', swatch: '#D97757', metalness: 0.94, roughness: 0.19, unlockXp: 200 },
+  { id: 'emerald-anodized', label: 'Emerald Anodized', swatch: '#10B981', metalness: 0.86, roughness: 0.22, unlockXp: 350 },
+];
+
+export const HOSE_STYLE_OPTIONS: Array<{
+  id: import('../types/hookah').HoseStyleId;
+  label: string;
+  color: string;
+  sheen: string;
+  roughness: number;
+}> = [
+  { id: 'classic-black', label: 'Soft-Touch Black', color: '#19191F', sheen: '#3F3F46', roughness: 0.76 },
+  { id: 'royal-crimson', label: 'Velvet Crimson', color: '#58121B', sheen: '#9F1239', roughness: 0.82 },
+  { id: 'midnight-navy', label: 'Midnight Navy', color: '#13203C', sheen: '#3B82F6', roughness: 0.74 },
+  { id: 'sand-leather', label: 'Camel Leather', color: '#6B4423', sheen: '#D97706', roughness: 0.68 },
+  { id: 'emerald-velvet', label: 'Emerald Velvet', color: '#0B3B2E', sheen: '#10B981', roughness: 0.84 },
+  { id: 'gold-braid', label: 'Champagne Gold', color: '#785A28', sheen: '#FDE68A', roughness: 0.56 },
+];
+
+export const MOUTHPIECE_FINISH_OPTIONS: Array<{
+  id: import('../types/hookah').MouthpieceFinishId;
+  label: string;
+  swatch: string;
+}> = [
+  { id: 'match-stem', label: 'Match Stem', swatch: '#94A3B8' },
+  { id: 'carbon-black', label: 'Matte Carbon', swatch: '#18181B' },
+  { id: 'royal-gold', label: 'Royal Gold', swatch: '#F59E0B' },
+  { id: 'amber-acrylic', label: 'Amber Resin', swatch: '#EA580C' },
+];
+
+export const ACHIEVEMENTS: import('../types/hookah').AchievementSpec[] = [
+  { id: 'first-cloud', title: 'First Clouds', description: 'Take your first full puff in the lounge.', rewardCash: 15, rewardXp: 30 },
+  { id: 'ring-master', title: 'O-Ring Virtuoso', description: 'Achieve a 3x O-Ring streak in a session.', rewardCash: 25, rewardXp: 50 },
+  { id: 'secret-alchemist', title: 'Secret Alchemist', description: 'Discover 3 secret signature shisha mixes.', rewardCash: 40, rewardXp: 80 },
+  { id: 'house-sommelier', title: 'House Sommelier', description: 'Save your first custom house blend recipe.', rewardCash: 20, rewardXp: 40 },
+  { id: 'vip-host', title: 'VIP Host', description: 'Serve 3 VIP Lounge Career orders.', rewardCash: 50, rewardXp: 100 },
+  { id: 'rainy-rooftop', title: 'Rain on the Terrace', description: 'Puff on the City Rooftop during Soft Rain or Storm.', rewardCash: 30, rewardXp: 60 },
+  { id: 'majlis-tradition', title: 'Majlis Tradition', description: 'Enjoy a session inside the Traditional Arabic Majlis.', rewardCash: 25, rewardXp: 50 },
+  { id: 'heat-whisperer', title: 'Heat Whisperer', description: 'Complete 15 puffs in a single session.', rewardCash: 35, rewardXp: 70 },
+];
+
+export function getPlayerRank(xp: number): { title: string; level: number; nextLevelXp: number } {
+  const tiers = [
+    { minXp: 0, title: 'Apprentice Packer' },
+    { minXp: 120, title: 'Lounge Artisan' },
+    { minXp: 320, title: 'Heat Master' },
+    { minXp: 650, title: 'Majlis Alchemist' },
+    { minXp: 1100, title: 'Grand Shisha Master' },
+  ];
+  let level = 1;
+  let title = tiers[0].title;
+  let nextLevelXp = tiers[1].minXp;
+  for (let i = 0; i < tiers.length; i++) {
+    if (xp >= tiers[i].minXp) {
+      level = i + 1;
+      title = tiers[i].title;
+      nextLevelXp = tiers[i + 1]?.minXp ?? tiers[i].minXp + 500;
+    }
+  }
+  return { title, level, nextLevelXp };
+}
+
+export function generateDailyChallenges(dateKey: string): import('../types/hookah').DailyChallengeItem[] {
+  let seed = 0;
+  for (let i = 0; i < dateKey.length; i++) {
+    seed = (seed * 31 + dateKey.charCodeAt(i)) >>> 0;
+  }
+  const puffGoal = 6 + (seed % 5) * 2;
+  const ringGoal = 3 + ((seed >> 3) % 3) * 2;
+  return [
+    {
+      id: `daily-puffs-${dateKey}`,
+      title: 'Cloud Session',
+      description: `Take ${puffGoal} deep puffs in Stage 6.`,
+      target: puffGoal,
+      progress: 0,
+      completed: false,
+      rewardCash: 35,
+      rewardXp: 65,
+      metric: 'puffs',
+    },
+    {
+      id: `daily-orings-${dateKey}`,
+      title: 'Ring Craftsman',
+      description: `Blow ${ringGoal} smoke O-Rings.`,
+      target: ringGoal,
+      progress: 0,
+      completed: false,
+      rewardCash: 40,
+      rewardXp: 75,
+      metric: 'orings',
+    },
+    {
+      id: `daily-rooftop-${dateKey}`,
+      title: 'Stormy Skyline',
+      description: 'Take a puff on the City Rooftop while raining.',
+      target: 1,
+      progress: 0,
+      completed: false,
+      rewardCash: 45,
+      rewardXp: 85,
+      metric: 'rooftop-rain',
+    },
+  ];
+}
+
+
