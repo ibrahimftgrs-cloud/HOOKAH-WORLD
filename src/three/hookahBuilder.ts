@@ -13,13 +13,39 @@ export interface BuiltHookahRefs {
   ledLight?: THREE.PointLight;
 }
 
+const SHARED_BUBBLE_GEO = new THREE.SphereGeometry(0.022, 8, 8);
+const SHARED_BUBBLE_MAT = new THREE.MeshStandardMaterial({
+  color: 0xe0f2fe,
+  roughness: 0.1,
+  transparent: true,
+  opacity: 0.72,
+});
+const SHARED_GROMMET_MAT = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.85 });
+const SHARED_HOSE_MAT = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.72 });
+const SHARED_HOLE_MAT = new THREE.MeshBasicMaterial({ color: 0x050505 });
+
+export const SHARED_BUILDER_RESOURCES = new Set<unknown>([
+  SHARED_BUBBLE_GEO,
+  SHARED_BUBBLE_MAT,
+  SHARED_GROMMET_MAT,
+  SHARED_HOSE_MAT,
+  SHARED_HOLE_MAT,
+]);
+
+function freezeStatic(obj: THREE.Object3D): void {
+  obj.updateMatrix();
+  obj.matrixAutoUpdate = false;
+}
+
 export function buildHookahMesh(
   spec: HookahSpec,
   isSoftwareGl: boolean,
-  includeHose = true
+  includeHose = true,
+  lowPowerGlass = false
 ): BuiltHookahRefs {
   const group = new THREE.Group();
   group.name = `hookah-${spec.id}`;
+  const skipTransmission = isSoftwareGl || lowPowerGlass;
 
   const stemMat = new THREE.MeshPhysicalMaterial({
     color: new THREE.Color(spec.stemColor),
@@ -46,9 +72,9 @@ export function buildHookahMesh(
     color: new THREE.Color(spec.glassColor),
     metalness: 0.0,
     roughness: 0.06,
-    transmission: isSoftwareGl ? 0 : 0.9,
+    transmission: skipTransmission ? 0 : 0.9,
     transparent: true,
-    opacity: isSoftwareGl ? 0.36 : 1.0,
+    opacity: skipTransmission ? 0.36 : 1.0,
     ior: 1.52,
     thickness: 0.8,
     clearcoat: 1.0,
@@ -242,16 +268,9 @@ export function buildHookahMesh(
     group.add(waterMesh);
   }
 
-  // Rising Water Bubbles inside Vase
-  const bubbleGeo = new THREE.SphereGeometry(0.022, 8, 8);
-  const bubbleMat = new THREE.MeshStandardMaterial({
-    color: 0xe0f2fe,
-    roughness: 0.1,
-    transparent: true,
-    opacity: 0.72,
-  });
+  // Rising Water Bubbles inside Vase (reuses shared geometry & material)
   for (let i = 0; i < 16; i++) {
-    const b = new THREE.Mesh(bubbleGeo, bubbleMat);
+    const b = new THREE.Mesh(SHARED_BUBBLE_GEO, SHARED_BUBBLE_MAT);
     const a = (i / 16) * Math.PI * 2;
     const r = 0.08 + (i % 3) * 0.09;
     b.position.set(Math.cos(a) * r, 0.12 + (i % 5) * 0.09, Math.sin(a) * r);
@@ -380,7 +399,7 @@ export function buildHookahMesh(
 
   const grommet = new THREE.Mesh(
     new THREE.CylinderGeometry(0.068, 0.072, 0.09, 16),
-    new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.85 })
+    SHARED_GROMMET_MAT
   );
   grommet.position.y = bowlMountY - 0.02;
   group.add(grommet);
@@ -398,8 +417,8 @@ export function buildHookahMesh(
       new THREE.Vector3(0.55, 0.65, 1.15),
     ]);
     hoseTube = new THREE.Mesh(
-      new THREE.TubeGeometry(hoseCurve, 32, 0.036, 10, false),
-      new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.72 })
+      new THREE.TubeGeometry(hoseCurve, 28, 0.036, 10, false),
+      SHARED_HOSE_MAT
     );
     hoseTube.castShadow = true;
     group.add(hoseTube);
@@ -423,6 +442,17 @@ export function buildHookahMesh(
     group.add(mouthpieceGroup);
   }
 
+  // Freeze static sub-meshes to skip redundant per-frame matrix recomputation
+  group.children.forEach((child) => {
+    if (
+      child !== waterMesh &&
+      child !== bubblesGroup &&
+      child !== mouthpieceGroup
+    ) {
+      freezeStatic(child);
+    }
+  });
+
   return {
     group,
     bowlMountY,
@@ -436,21 +466,26 @@ export function buildHookahMesh(
   };
 }
 
-export function buildBowlMesh(spec: BowlSpec, isSoftwareGl: boolean): {
+export function buildBowlMesh(
+  spec: BowlSpec,
+  isSoftwareGl: boolean,
+  lowPowerGlass = false
+): {
   group: THREE.Group;
   tobaccoBedY: number;
   foilY: number;
 } {
   const group = new THREE.Group();
   group.name = `bowl-${spec.id}`;
+  const skipTransmission = isSoftwareGl || lowPowerGlass;
 
   const bodyMat = spec.isGlass
     ? new THREE.MeshPhysicalMaterial({
         color: new THREE.Color('#E2E8F0'),
         roughness: 0.08,
-        transmission: isSoftwareGl ? 0 : 0.85,
+        transmission: skipTransmission ? 0 : 0.85,
         transparent: true,
-        opacity: isSoftwareGl ? 0.55 : 1,
+        opacity: skipTransmission ? 0.55 : 1,
         ior: 1.48,
       })
     : new THREE.MeshPhysicalMaterial({
@@ -499,12 +534,11 @@ export function buildBowlMesh(spec: BowlSpec, isSoftwareGl: boolean): {
 
     const hole = new THREE.Mesh(
       new THREE.CylinderGeometry(0.032, 0.032, 0.18, 14),
-      new THREE.MeshBasicMaterial({ color: 0x050505 })
+      SHARED_HOLE_MAT
     );
     hole.position.y = 0.315;
     group.add(hole);
   } else {
-    const holeMat = new THREE.MeshBasicMaterial({ color: 0x050505 });
     const holeGeo = new THREE.CylinderGeometry(0.022, 0.022, 0.04, 10);
     const coords = [
       [0, 0],
@@ -514,11 +548,13 @@ export function buildBowlMesh(spec: BowlSpec, isSoftwareGl: boolean): {
       [-0.06, -0.09],
     ];
     coords.forEach(([hx, hz]) => {
-      const hMesh = new THREE.Mesh(holeGeo, holeMat);
+      const hMesh = new THREE.Mesh(holeGeo, SHARED_HOLE_MAT);
       hMesh.position.set(hx, 0.24, hz);
       group.add(hMesh);
     });
   }
+
+  group.children.forEach((child) => freezeStatic(child));
 
   return {
     group,

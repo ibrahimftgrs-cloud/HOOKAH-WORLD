@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Award,
   BookOpen,
@@ -30,22 +30,42 @@ import {
 interface VipOrderTicketCardProps {
   order: VipOrderTicket;
   session: HookahSessionState;
-  remainingSeconds: number;
+  patienceRatioRef: React.MutableRefObject<number>;
   evaluation: OrderEvaluationResult | null;
   onServeOrder: () => void;
   onNextGuest: () => void;
 }
 
-export const VipOrderTicketCard: React.FC<VipOrderTicketCardProps> = ({
+export const VipOrderTicketCard: React.FC<VipOrderTicketCardProps> = React.memo(({
   order,
   session,
-  remainingSeconds,
+  patienceRatioRef,
   evaluation,
   onServeOrder,
   onNextGuest,
 }) => {
   const [minimized, setMinimized] = useState(false);
-  const criteria = getOrderCriteriaStatus(session, order);
+  const [remainingSeconds, setRemainingSeconds] = useState(order.patienceSeconds);
+
+  useEffect(() => {
+    setRemainingSeconds(order.patienceSeconds);
+    patienceRatioRef.current = 1;
+  }, [order.id, order.patienceSeconds, patienceRatioRef]);
+
+  useEffect(() => {
+    if (evaluation) return;
+    const timer = window.setInterval(() => {
+      if (document.hidden) return;
+      setRemainingSeconds((prev) => {
+        const next = Math.max(0, prev - 1);
+        patienceRatioRef.current = next / order.patienceSeconds;
+        return next;
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [evaluation, order.patienceSeconds, patienceRatioRef]);
+
+  const criteria = useMemo(() => getOrderCriteriaStatus(session, order), [session, order]);
   const patiencePct = Math.max(0, Math.min(100, (remainingSeconds / order.patienceSeconds) * 100));
 
   const formatTimer = (secs: number) => {
@@ -104,14 +124,14 @@ export const VipOrderTicketCard: React.FC<VipOrderTicketCardProps> = ({
         </div>
       </div>
 
-      {/* Patience Timer Bar */}
+      {/* Patience Timer Bar (compositor-only scaleX) */}
       {!evaluation && !minimized && (
-        <div className="h-1 w-full bg-stone-800">
+        <div className="h-1 w-full overflow-hidden bg-stone-800">
           <div
-            className={`h-full transition-all duration-300 ${
+            className={`h-full w-full origin-left transition-transform duration-300 ${
               patiencePct > 45 ? 'bg-emerald-400' : patiencePct > 20 ? 'bg-amber-400' : 'bg-rose-500'
             }`}
-            style={{ width: `${patiencePct}%` }}
+            style={{ transform: `scaleX(${patiencePct / 100})` }}
           />
         </div>
       )}
@@ -218,7 +238,7 @@ export const VipOrderTicketCard: React.FC<VipOrderTicketCardProps> = ({
       )}
     </aside>
   );
-};
+});
 
 interface RecipeBookModalProps {
   open: boolean;
@@ -231,7 +251,7 @@ interface RecipeBookModalProps {
   onDeleteCustomMix: (id: string) => void;
 }
 
-export const RecipeBookModal: React.FC<RecipeBookModalProps> = ({
+export const RecipeBookModal: React.FC<RecipeBookModalProps> = React.memo(({
   open,
   discoveredIds,
   customMixes,
@@ -425,13 +445,13 @@ export const RecipeBookModal: React.FC<RecipeBookModalProps> = ({
       </div>
     </div>
   );
-};
+});
 
 interface BowlTemperatureGaugeProps {
   session: HookahSessionState;
 }
 
-export const BowlTemperatureGauge: React.FC<BowlTemperatureGaugeProps> = ({ session }) => {
+export const BowlTemperatureGauge: React.FC<BowlTemperatureGaugeProps> = React.memo(({ session }) => {
   const sweet = computeSweetSpotRange(session.selectedFlavours, session.selectedCoalTypeId);
   const minTemp = 90;
   const maxTemp = 240;
@@ -472,13 +492,17 @@ export const BowlTemperatureGauge: React.FC<BowlTemperatureGaugeProps> = ({ sess
           className="absolute inset-y-0 bg-emerald-500/45 border-x border-emerald-400/70"
           style={{ left: `${sweetStartPct}%`, width: `${sweetWidthPct}%` }}
         />
-        {/* Live Needle Marker */}
+        {/* Live Needle Marker (GPU-composited translateX) */}
         <div
-          className={`absolute top-0 bottom-0 w-1.5 -translate-x-1/2 rounded-full transition-all duration-150 ${
-            isTooHot ? 'bg-rose-400' : isWarming ? 'bg-sky-300' : 'bg-emerald-300'
-          }`}
-          style={{ left: `${pct}%` }}
-        />
+          className="pointer-events-none absolute inset-0 transition-transform duration-150"
+          style={{ transform: `translateX(${pct}%)` }}
+        >
+          <div
+            className={`h-full w-1.5 -translate-x-1/2 rounded-full ${
+              isTooHot ? 'bg-rose-400' : isWarming ? 'bg-sky-300' : 'bg-emerald-300'
+            }`}
+          />
+        </div>
       </div>
 
       <div className="flex items-center justify-between text-[10px] text-stone-400">
@@ -489,4 +513,4 @@ export const BowlTemperatureGauge: React.FC<BowlTemperatureGaugeProps> = ({ sess
       </div>
     </div>
   );
-};
+});

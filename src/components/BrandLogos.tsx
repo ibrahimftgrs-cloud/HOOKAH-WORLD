@@ -1,7 +1,7 @@
 import React from 'react';
 import { FlavourBrandId } from '../types/hookah';
 
-export const FlavourBrandLogo: React.FC<{ brandId: FlavourBrandId; className?: string }> = ({
+export const FlavourBrandLogo: React.FC<{ brandId: FlavourBrandId; className?: string }> = React.memo(({
   brandId,
   className = 'w-8 h-8',
 }) => {
@@ -140,9 +140,9 @@ export const FlavourBrandLogo: React.FC<{ brandId: FlavourBrandId; className?: s
         </svg>
       );
   }
-};
+});
 
-export const HookahBrandBadge: React.FC<{ brand: string; accent: string }> = ({ brand, accent }) => {
+export const HookahBrandBadge: React.FC<{ brand: string; accent: string }> = React.memo(({ brand, accent }) => {
   const initials = brand
     .split(' ')
     .map((w) => w[0])
@@ -170,4 +170,4 @@ export const HookahBrandBadge: React.FC<{ brand: string; accent: string }> = ({ 
       </text>
     </svg>
   );
-};
+});

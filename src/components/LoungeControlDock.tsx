@@ -73,7 +73,7 @@ interface LoungeControlDockProps {
   onGoStage: (stage: 1 | 2 | 3 | 4 | 5 | 6) => void;
 }
 
-export const LoungeControlDock: React.FC<LoungeControlDockProps> = ({
+export const LoungeControlDock: React.FC<LoungeControlDockProps> = React.memo(({
   session,
   isInhaling,
   smokeCharge,
@@ -136,11 +136,18 @@ export const LoungeControlDock: React.FC<LoungeControlDockProps> = ({
     );
   }, [flavourFilter]);
 
-  const burnerCoals = session.coals.filter((c) => c.location === 'burner');
-  const rackCoals = session.coals.filter((c) => c.location === 'rack');
-  const bowlCoals = session.coals.filter((c) => c.location === 'bowl');
-  const readyBurnerCoals = burnerCoals.filter((c) => c.heat >= 95);
-  const needsFlip = burnerCoals.some((c) => c.heat >= 45 && !c.flipped);
+  const { burnerCoals, rackCoals, bowlCoals, readyBurnerCoals, needsFlip } = useMemo(() => {
+    const burner = session.coals.filter((c) => c.location === 'burner');
+    const rack = session.coals.filter((c) => c.location === 'rack');
+    const bowl = session.coals.filter((c) => c.location === 'bowl');
+    return {
+      burnerCoals: burner,
+      rackCoals: rack,
+      bowlCoals: bowl,
+      readyBurnerCoals: burner.filter((c) => c.heat >= 95),
+      needsFlip: burner.some((c) => c.heat >= 45 && !c.flipped),
+    };
+  }, [session.coals]);
 
   const activeSecretMix = useMemo(
     () => detectSecretMix(session.selectedFlavours),
@@ -711,8 +718,8 @@ export const LoungeControlDock: React.FC<LoungeControlDockProps> = ({
 
                 <div className="h-2 w-full overflow-hidden rounded-full bg-stone-800">
                   <div
-                    className="h-full bg-gradient-to-r from-amber-500 via-orange-400 to-amber-100 transition-all duration-75"
-                    style={{ width: `${smokeCharge}%` }}
+                    className="h-full w-full origin-left bg-gradient-to-r from-amber-500 via-orange-400 to-amber-100 transition-transform duration-75"
+                    style={{ transform: `scaleX(${smokeCharge / 100})` }}
                   />
                 </div>
 
@@ -723,7 +730,7 @@ export const LoungeControlDock: React.FC<LoungeControlDockProps> = ({
                     onPointerUp={onStopInhale}
                     onPointerLeave={onStopInhale}
                     onPointerCancel={onStopInhale}
-                    className={`flex-1 rounded-xl px-3 py-2.5 text-xs font-bold tracking-wide uppercase transition-transform select-none whitespace-nowrap ${
+                    className={`flex-1 touch-manipulation rounded-xl px-3 py-2.5 text-xs font-bold tracking-wide uppercase transition-transform select-none whitespace-nowrap ${
                       isInhaling
                         ? 'bg-orange-500 text-stone-950 scale-[0.98]'
                         : 'bg-amber-500 text-stone-950 hover:bg-amber-400'
@@ -734,7 +741,7 @@ export const LoungeControlDock: React.FC<LoungeControlDockProps> = ({
                   <button
                     type="button"
                     onClick={onRapidPuff}
-                    className="rounded-xl border border-amber-400/50 bg-amber-500/20 px-2.5 py-2.5 text-xs font-semibold text-amber-200 whitespace-nowrap shrink-0 hover:bg-amber-500/35"
+                    className="touch-manipulation rounded-xl border border-amber-400/50 bg-amber-500/20 px-2.5 py-2.5 text-xs font-semibold text-amber-200 whitespace-nowrap shrink-0 hover:bg-amber-500/35"
                   >
                     Quick Puff
                   </button>
@@ -745,7 +752,7 @@ export const LoungeControlDock: React.FC<LoungeControlDockProps> = ({
                 <button
                   type="button"
                   onClick={onBlowORings}
-                  className="inline-flex items-center gap-1 rounded-xl border border-violet-400/45 bg-violet-950/55 px-2.5 py-2 text-xs font-semibold text-violet-200 whitespace-nowrap hover:bg-violet-900/65"
+                  className="inline-flex touch-manipulation items-center gap-1 rounded-xl border border-violet-400/45 bg-violet-950/55 px-2.5 py-2 text-xs font-semibold text-violet-200 whitespace-nowrap hover:bg-violet-900/65"
                 >
                   <CircleDot className="h-3.5 w-3.5" />
                   O-Rings (R)
@@ -753,7 +760,7 @@ export const LoungeControlDock: React.FC<LoungeControlDockProps> = ({
                 <button
                   type="button"
                   onClick={onPurgeVase}
-                  className="inline-flex items-center gap-1 rounded-xl border border-sky-400/35 bg-sky-950/45 px-2.5 py-2 text-xs font-medium text-sky-200 whitespace-nowrap hover:bg-sky-900/60"
+                  className="inline-flex touch-manipulation items-center gap-1 rounded-xl border border-sky-400/35 bg-sky-950/45 px-2.5 py-2 text-xs font-medium text-sky-200 whitespace-nowrap hover:bg-sky-900/60"
                 >
                   <Wind className="h-3.5 w-3.5" />
                   Purge
@@ -761,7 +768,7 @@ export const LoungeControlDock: React.FC<LoungeControlDockProps> = ({
                 <button
                   type="button"
                   onClick={onResetSession}
-                  className="inline-flex items-center gap-1 rounded-xl border border-white/15 bg-white/5 px-2.5 py-2 text-xs font-medium text-stone-200 whitespace-nowrap hover:bg-white/10"
+                  className="inline-flex touch-manipulation items-center gap-1 rounded-xl border border-white/15 bg-white/5 px-2.5 py-2 text-xs font-medium text-stone-200 whitespace-nowrap hover:bg-white/10"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
                   New
@@ -773,4 +780,4 @@ export const LoungeControlDock: React.FC<LoungeControlDockProps> = ({
       )}
     </div>
   );
-};
+});

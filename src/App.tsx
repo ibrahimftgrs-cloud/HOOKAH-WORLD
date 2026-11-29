@@ -39,6 +39,15 @@ const STORAGE_KEYS = {
   career: 'rm3d_career_progress_v1',
 };
 
+const STAGE_LABELS = [
+  { id: 1 as const, short: 'Hookahs' },
+  { id: 2 as const, short: 'Chillams' },
+  { id: 3 as const, short: 'Flavours' },
+  { id: 4 as const, short: 'Foil' },
+  { id: 5 as const, short: 'Coals' },
+  { id: 6 as const, short: 'Session' },
+];
+
 function createCoalsForType(coalTypeId: CoalTypeId): CoalPieceState[] {
   const spec = COALS.find((c) => c.id === coalTypeId) ?? COALS[0];
   return Array.from({ length: spec.pieceCount }, (_, idx) => ({
@@ -105,7 +114,7 @@ export default function App() {
   );
   const [guestIndex, setGuestIndex] = useState(0);
   const [vipOrder, setVipOrder] = useState<VipOrderTicket>(() => generateVipOrder(0));
-  const [vipRemainingSec, setVipRemainingSec] = useState<number>(() => vipOrder.patienceSeconds);
+  const patienceRatioRef = useRef(1);
   const [orderEval, setOrderEval] = useState<OrderEvaluationResult | null>(null);
 
   // Secret Mix & Recipe Book State
@@ -217,23 +226,17 @@ export default function App() {
     return () => window.clearTimeout(t);
   }, [discoveryToast]);
 
-  // Career Mode VIP Guest Patience Countdown
-  useEffect(() => {
-    if (gameMode !== 'career' || orderEval) return;
-    const timer = window.setInterval(() => {
-      setVipRemainingSec((s) => Math.max(0, s - 1));
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [gameMode, orderEval]);
+  // Stage 5 Coal Burner Heat Progression Loop (stable dependency — never recreates interval per tick)
+  const hasHeatingBurnerCoals =
+    session.stage === 5 &&
+    session.coals.some((c) => c.location === 'burner' && c.heat < 100);
 
-  // Stage 5 Coal Burner Heat Progression Loop (fast, responsive ignition)
   useEffect(() => {
-    if (session.stage !== 5) return;
-    const hasHeating = session.coals.some((c) => c.location === 'burner' && c.heat < 100);
-    if (!hasHeating) return;
+    if (!hasHeatingBurnerCoals) return;
 
     const coalSpec = COALS.find((c) => c.id === session.selectedCoalTypeId) ?? COALS[0];
     const timer = window.setInterval(() => {
+      if (document.hidden) return;
       setSession((prev) => ({
         ...prev,
         coals: prev.coals.map((coal) => {
@@ -250,12 +253,13 @@ export default function App() {
     }, 90);
 
     return () => window.clearInterval(timer);
-  }, [session.stage, session.coals, session.selectedCoalTypeId]);
+  }, [hasHeatingBurnerCoals, session.selectedCoalTypeId]);
 
   // Stage 6 Passive Bowl Thermal Drift & Ash Accumulation
   useEffect(() => {
     if (session.stage !== 6) return;
     const timer = window.setInterval(() => {
+      if (document.hidden) return;
       setSession((prev) => {
         const coalSpec = COALS.find((c) => c.id === prev.selectedCoalTypeId) ?? COALS[0];
         const targetAmbient =
@@ -327,6 +331,10 @@ export default function App() {
   useEffect(() => {
     if (!isInhaling) return;
     const interval = window.setInterval(() => {
+      if (document.hidden) {
+        stopInhale();
+        return;
+      }
       chargeRef.current = Math.min(100, chargeRef.current + 5.5);
       setSmokeCharge(chargeRef.current);
       if (chargeRef.current >= 100) {
@@ -378,7 +386,7 @@ export default function App() {
     };
   }, [startInhale, stopInhale, handleBlowORings]);
 
-  const handleRapidPuff = () => {
+  const handleRapidPuff = useCallback(() => {
     soundEngine.startInhaleBubble();
     window.setTimeout(() => {
       soundEngine.stopInhaleBubble();
@@ -391,9 +399,9 @@ export default function App() {
         bowlHeat: Math.min(240, prev.bowlHeat + (prev.coalPlacementMode === 'center' ? 9 : 4)),
       }));
     }, 220);
-  };
+  }, []);
 
-  const handleTapAsh = () => {
+  const handleTapAsh = useCallback(() => {
     soundEngine.playCoalClack();
     engineRef.current?.triggerAshTap();
     setSession((prev) => ({
@@ -403,22 +411,21 @@ export default function App() {
         c.location === 'bowl' ? { ...c, ashLevel: Math.max(0.08, c.ashLevel - 0.6) } : c
       ),
     }));
-  };
+  }, []);
 
-  const handleToggleMusic = () => {
+  const handleToggleMusic = useCallback(() => {
     setMusicOn(soundEngine.toggleMusic());
-  };
+  }, []);
 
-  const handleResetSession = () => {
+  const handleResetSession = useCallback(() => {
     soundEngine.stopInhaleBubble();
     soundEngine.playGlassClink();
     setSession((prev) => createInitialState(prev.loungeTheme));
-  };
+  }, []);
 
-  const handleServeVipOrder = () => {
+  const handleServeVipOrder = useCallback(() => {
     if (orderEval) return;
-    const patienceRatio = vipRemainingSec / vipOrder.patienceSeconds;
-    const result = evaluateVipOrder(session, vipOrder, patienceRatio);
+    const result = evaluateVipOrder(sessionRef.current, vipOrder, patienceRatioRef.current);
     setOrderEval(result);
     if (result.stars >= 4) {
       soundEngine.playDiscoveryChime();
@@ -431,50 +438,228 @@ export default function App() {
       totalStars: prev.totalStars + result.stars,
       ordersServed: prev.ordersServed + 1,
     }));
-  };
+  }, [orderEval, vipOrder]);
 
-  const handleNextVipGuest = () => {
+  const handleNextVipGuest = useCallback(() => {
     const nextIdx = guestIndex + 1;
     const nextOrder = generateVipOrder(nextIdx);
     setGuestIndex(nextIdx);
     setVipOrder(nextOrder);
-    setVipRemainingSec(nextOrder.patienceSeconds);
+    patienceRatioRef.current = 1;
     setOrderEval(null);
     handleResetSession();
-  };
+  }, [guestIndex, handleResetSession]);
 
-  const handleSaveCustomMix = (name: string) => {
+  const handleSaveCustomMix = useCallback((name: string) => {
     const newMix: CustomMixRecipe = {
       id: `custom-${Date.now()}`,
       name,
-      flavours: [...session.selectedFlavours],
+      flavours: [...sessionRef.current.selectedFlavours],
       createdAt: Date.now(),
     };
     soundEngine.playDiscoveryChime();
     setCustomMixes((prev) => [newMix, ...prev]);
-  };
+  }, []);
 
-  const handleDeleteCustomMix = (id: string) => {
+  const handleDeleteCustomMix = useCallback((id: string) => {
     setCustomMixes((prev) => prev.filter((m) => m.id !== id));
-  };
+  }, []);
 
-  const handleLoadMixFlavours = (flavours: FlavourId[]) => {
+  const handleLoadMixFlavours = useCallback((flavours: FlavourId[]) => {
     soundEngine.playTobaccoPinch();
     setSession((prev) => ({
       ...prev,
       selectedFlavours: flavours.slice(0, 3),
       tobaccoFillPercent: Math.max(prev.tobaccoFillPercent, 70),
     }));
-  };
+  }, []);
 
-  const STAGE_LABELS = [
-    { id: 1 as const, short: 'Hookahs' },
-    { id: 2 as const, short: 'Chillams' },
-    { id: 3 as const, short: 'Flavours' },
-    { id: 4 as const, short: 'Foil' },
-    { id: 5 as const, short: 'Coals' },
-    { id: 6 as const, short: 'Session' },
-  ];
+  const handleCloseRecipeBook = useCallback(() => setRecipeBookOpen(false), []);
+  const handleOpenRecipeBook = useCallback(() => setRecipeBookOpen(true), []);
+
+  const handleSelectHookah = useCallback((id: HookahSessionState['selectedHookahId']) => {
+    soundEngine.playGlassClink();
+    soundEngine.playWaterFill();
+    setSession((prev) => ({ ...prev, selectedHookahId: id, waterFilled: true }));
+  }, []);
+
+  const handleToggleIce = useCallback(() => {
+    soundEngine.playDropSplash();
+    setSession((prev) => ({ ...prev, iceCubesAdded: !prev.iceCubesAdded }));
+  }, []);
+
+  const handleToggleMintLemon = useCallback(() => {
+    soundEngine.playDropSplash();
+    setSession((prev) => ({ ...prev, mintLemonAdded: !prev.mintLemonAdded }));
+  }, []);
+
+  const handleSelectLedPuck = useCallback((color: HookahSessionState['ledPuckColor']) => {
+    soundEngine.playGlassClink();
+    setSession((prev) => ({ ...prev, ledPuckColor: color }));
+  }, []);
+
+  const handleSelectWaterTint = useCallback((tint: HookahSessionState['waterTint']) => {
+    soundEngine.playWaterFill();
+    setSession((prev) => ({ ...prev, waterTint: tint }));
+  }, []);
+
+  const handleSelectBowl = useCallback((id: BowlId) => {
+    soundEngine.playGrommetSnap();
+    setSession((prev) => ({ ...prev, selectedBowlId: id }));
+  }, []);
+
+  const handleToggleFlavour = useCallback((id: FlavourId) => {
+    soundEngine.playTobaccoPinch();
+    setSession((prev) => {
+      const exists = prev.selectedFlavours.includes(id);
+      if (exists) {
+        if (prev.selectedFlavours.length <= 1) return prev;
+        return { ...prev, selectedFlavours: prev.selectedFlavours.filter((f) => f !== id) };
+      }
+      const next =
+        prev.selectedFlavours.length >= 3
+          ? [...prev.selectedFlavours.slice(1), id]
+          : [...prev.selectedFlavours, id];
+      return { ...prev, selectedFlavours: next };
+    });
+  }, []);
+
+  const handleAddTobaccoPinch = useCallback((flavourId: FlavourId) => {
+    soundEngine.playTobaccoPinch();
+    setSession((prev) => ({
+      ...prev,
+      tobaccoFillPercent: Math.min(115, prev.tobaccoFillPercent + 10),
+      tobaccoClumps: [
+        ...prev.tobaccoClumps,
+        {
+          flavourId,
+          x: (Math.random() - 0.5) * 0.8,
+          y: 0.3,
+          z: (Math.random() - 0.5) * 0.8,
+          scale: 1,
+        },
+      ],
+    }));
+  }, []);
+
+  const handleRemoveTobaccoPinch = useCallback(() => {
+    setSession((prev) => ({
+      ...prev,
+      tobaccoFillPercent: Math.max(0, prev.tobaccoFillPercent - 10),
+      tobaccoClumps: prev.tobaccoClumps.slice(0, -1),
+    }));
+  }, []);
+
+  const handleApplyFoil = useCallback(() => {
+    soundEngine.playFoilCrinkle();
+    setSession((prev) => ({ ...prev, foilApplied: true, foilTension: 45 }));
+  }, []);
+
+  const handleStretchFoil = useCallback(() => {
+    soundEngine.playFoilCrinkle();
+    setSession((prev) => ({ ...prev, foilTension: 100 }));
+  }, []);
+
+  const handleResetFoil = useCallback(() => {
+    soundEngine.playFoilCrinkle();
+    setSession((prev) => ({
+      ...prev,
+      foilApplied: true,
+      foilTension: 100,
+      foilHoles: [],
+    }));
+  }, []);
+
+  const handleSelectCoalType = useCallback((id: CoalTypeId) => {
+    soundEngine.playCoalClack();
+    setSession((prev) => ({
+      ...prev,
+      selectedCoalTypeId: id,
+      coals: createCoalsForType(id),
+    }));
+  }, []);
+
+  const handlePlaceAllCoalsOnBurner = useCallback(() => {
+    const spec = COALS.find((c) => c.id === sessionRef.current.selectedCoalTypeId) ?? COALS[0];
+    soundEngine.playCoalClack();
+    soundEngine.playCoalSizzle(spec.isQuickLight);
+    setSession((prev) => ({
+      ...prev,
+      coals: prev.coals.map((c, idx) => ({
+        ...c,
+        location: 'burner',
+        burnerSlot: idx,
+      })),
+    }));
+  }, []);
+
+  const handleFlipCoals = useCallback(() => {
+    soundEngine.playCoalClack();
+    setSession((prev) => ({
+      ...prev,
+      coals: prev.coals.map((c) =>
+        c.location === 'burner'
+          ? { ...c, flipped: true, heat: Math.min(100, c.heat + 12) }
+          : c
+      ),
+    }));
+  }, []);
+
+  const handlePlaceCoalsOnBowl = useCallback(() => {
+    soundEngine.playCoalClack();
+    soundEngine.playCoalSizzle();
+    setSession((prev) => ({
+      ...prev,
+      coals: prev.coals.map((c) =>
+        c.location === 'burner' && c.heat >= 95
+          ? { ...c, location: 'bowl', heat: 100 }
+          : c
+      ),
+    }));
+  }, []);
+
+  const handleChangeCoalMode = useCallback((mode: HookahSessionState['coalPlacementMode']) => {
+    soundEngine.playCoalClack();
+    setSession((prev) => ({
+      ...prev,
+      coalPlacementMode: mode,
+      bowlHeat:
+        mode === 'center'
+          ? Math.min(240, prev.bowlHeat + 16)
+          : mode === 'edge'
+          ? Math.max(115, prev.bowlHeat - 18)
+          : prev.bowlHeat,
+    }));
+  }, []);
+
+  const handlePurgeVase = useCallback(() => {
+    soundEngine.playPurgeWhoosh();
+    engineRef.current?.triggerPurgeClouds();
+    setSession((prev) => ({
+      ...prev,
+      bowlHeat: Math.max(110, prev.bowlHeat - 24),
+    }));
+  }, []);
+
+  const handleGoStage = useCallback((stage: StageId) => {
+    setSession((prev) => {
+      if (stage === 6 && prev.coals.every((c) => c.location !== 'bowl')) {
+        return {
+          ...prev,
+          stage,
+          foilApplied: true,
+          foilTension: 100,
+          coals: prev.coals.map((c) => ({
+            ...c,
+            location: 'bowl',
+            heat: 100,
+            ashLevel: 0.45,
+          })),
+        };
+      }
+      return { ...prev, stage };
+    });
+  }, []);
 
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-[#09080B] text-stone-100 select-none">
@@ -610,7 +795,7 @@ export default function App() {
         <VipOrderTicketCard
           order={vipOrder}
           session={session}
-          remainingSeconds={vipRemainingSec}
+          patienceRatioRef={patienceRatioRef}
           evaluation={orderEval}
           onServeOrder={handleServeVipOrder}
           onNextGuest={handleNextVipGuest}
@@ -638,7 +823,7 @@ export default function App() {
         discoveredIds={discoveredMixIds}
         customMixes={customMixes}
         currentFlavours={session.selectedFlavours}
-        onClose={() => setRecipeBookOpen(false)}
+        onClose={handleCloseRecipeBook}
         onLoadMix={handleLoadMixFlavours}
         onSaveCustomMix={handleSaveCustomMix}
         onDeleteCustomMix={handleDeleteCustomMix}
@@ -651,179 +836,32 @@ export default function App() {
         smokeCharge={smokeCharge}
         discoveredMixCount={discoveredMixIds.length}
         totalSecretMixCount={SECRET_MIXES.length}
-        onSelectHookah={(id) => {
-          soundEngine.playGlassClink();
-          soundEngine.playWaterFill();
-          setSession((prev) => ({ ...prev, selectedHookahId: id, waterFilled: true }));
-        }}
-        onToggleIce={() => {
-          soundEngine.playDropSplash();
-          setSession((prev) => ({ ...prev, iceCubesAdded: !prev.iceCubesAdded }));
-        }}
-        onToggleMintLemon={() => {
-          soundEngine.playDropSplash();
-          setSession((prev) => ({ ...prev, mintLemonAdded: !prev.mintLemonAdded }));
-        }}
-        onSelectLedPuck={(color) => {
-          soundEngine.playGlassClink();
-          setSession((prev) => ({ ...prev, ledPuckColor: color }));
-        }}
-        onSelectWaterTint={(tint) => {
-          soundEngine.playWaterFill();
-          setSession((prev) => ({ ...prev, waterTint: tint }));
-        }}
-        onSelectBowl={(id) => {
-          soundEngine.playGrommetSnap();
-          setSession((prev) => ({ ...prev, selectedBowlId: id }));
-        }}
-        onToggleFlavour={(id) => {
-          soundEngine.playTobaccoPinch();
-          setSession((prev) => {
-            const exists = prev.selectedFlavours.includes(id);
-            if (exists) {
-              if (prev.selectedFlavours.length <= 1) return prev;
-              return { ...prev, selectedFlavours: prev.selectedFlavours.filter((f) => f !== id) };
-            }
-            const next =
-              prev.selectedFlavours.length >= 3
-                ? [...prev.selectedFlavours.slice(1), id]
-                : [...prev.selectedFlavours, id];
-            return { ...prev, selectedFlavours: next };
-          });
-        }}
-        onAddTobaccoPinch={(flavourId) => {
-          soundEngine.playTobaccoPinch();
-          setSession((prev) => ({
-            ...prev,
-            tobaccoFillPercent: Math.min(115, prev.tobaccoFillPercent + 10),
-            tobaccoClumps: [
-              ...prev.tobaccoClumps,
-              {
-                flavourId,
-                x: (Math.random() - 0.5) * 0.8,
-                y: 0.3,
-                z: (Math.random() - 0.5) * 0.8,
-                scale: 1,
-              },
-            ],
-          }));
-        }}
-        onRemoveTobaccoPinch={() => {
-          setSession((prev) => ({
-            ...prev,
-            tobaccoFillPercent: Math.max(0, prev.tobaccoFillPercent - 10),
-            tobaccoClumps: prev.tobaccoClumps.slice(0, -1),
-          }));
-        }}
-        onOpenRecipeBook={() => setRecipeBookOpen(true)}
-        onApplyFoil={() => {
-          soundEngine.playFoilCrinkle();
-          setSession((prev) => ({ ...prev, foilApplied: true, foilTension: 45 }));
-        }}
-        onStretchFoil={() => {
-          soundEngine.playFoilCrinkle();
-          setSession((prev) => ({ ...prev, foilTension: 100 }));
-        }}
-        onResetFoil={() => {
-          soundEngine.playFoilCrinkle();
-          setSession((prev) => ({
-            ...prev,
-            foilApplied: true,
-            foilTension: 100,
-            foilHoles: [],
-          }));
-        }}
-        onSelectCoalType={(id) => {
-          soundEngine.playCoalClack();
-          setSession((prev) => ({
-            ...prev,
-            selectedCoalTypeId: id,
-            coals: createCoalsForType(id),
-          }));
-        }}
-        onPlaceAllCoalsOnBurner={() => {
-          const spec = COALS.find((c) => c.id === session.selectedCoalTypeId) ?? COALS[0];
-          soundEngine.playCoalClack();
-          soundEngine.playCoalSizzle(spec.isQuickLight);
-          setSession((prev) => ({
-            ...prev,
-            coals: prev.coals.map((c, idx) => ({
-              ...c,
-              location: 'burner',
-              burnerSlot: idx,
-            })),
-          }));
-        }}
-        onFlipCoals={() => {
-          soundEngine.playCoalClack();
-          setSession((prev) => ({
-            ...prev,
-            coals: prev.coals.map((c) =>
-              c.location === 'burner'
-                ? { ...c, flipped: true, heat: Math.min(100, c.heat + 12) }
-                : c
-            ),
-          }));
-        }}
-        onPlaceCoalsOnBowl={() => {
-          soundEngine.playCoalClack();
-          soundEngine.playCoalSizzle();
-          setSession((prev) => ({
-            ...prev,
-            coals: prev.coals.map((c) =>
-              c.location === 'burner' && c.heat >= 95
-                ? { ...c, location: 'bowl', heat: 100 }
-                : c
-            ),
-          }));
-        }}
+        onSelectHookah={handleSelectHookah}
+        onToggleIce={handleToggleIce}
+        onToggleMintLemon={handleToggleMintLemon}
+        onSelectLedPuck={handleSelectLedPuck}
+        onSelectWaterTint={handleSelectWaterTint}
+        onSelectBowl={handleSelectBowl}
+        onToggleFlavour={handleToggleFlavour}
+        onAddTobaccoPinch={handleAddTobaccoPinch}
+        onRemoveTobaccoPinch={handleRemoveTobaccoPinch}
+        onOpenRecipeBook={handleOpenRecipeBook}
+        onApplyFoil={handleApplyFoil}
+        onStretchFoil={handleStretchFoil}
+        onResetFoil={handleResetFoil}
+        onSelectCoalType={handleSelectCoalType}
+        onPlaceAllCoalsOnBurner={handlePlaceAllCoalsOnBurner}
+        onFlipCoals={handleFlipCoals}
+        onPlaceCoalsOnBowl={handlePlaceCoalsOnBowl}
         onStartInhale={startInhale}
         onStopInhale={stopInhale}
         onRapidPuff={handleRapidPuff}
         onBlowORings={handleBlowORings}
         onTapAsh={handleTapAsh}
-        onChangeCoalMode={(mode) => {
-          soundEngine.playCoalClack();
-          setSession((prev) => ({
-            ...prev,
-            coalPlacementMode: mode,
-            bowlHeat:
-              mode === 'center'
-                ? Math.min(240, prev.bowlHeat + 16)
-                : mode === 'edge'
-                ? Math.max(115, prev.bowlHeat - 18)
-                : prev.bowlHeat,
-          }));
-        }}
-        onPurgeVase={() => {
-          soundEngine.playPurgeWhoosh();
-          engineRef.current?.triggerPurgeClouds();
-          setSession((prev) => ({
-            ...prev,
-            bowlHeat: Math.max(110, prev.bowlHeat - 24),
-          }));
-        }}
+        onChangeCoalMode={handleChangeCoalMode}
+        onPurgeVase={handlePurgeVase}
         onResetSession={handleResetSession}
-        onGoStage={(stage) => {
-          // Ensure coals are initialized on bowl if jumping straight to Stage 6
-          setSession((prev) => {
-            if (stage === 6 && prev.coals.every((c) => c.location !== 'bowl')) {
-              return {
-                ...prev,
-                stage,
-                foilApplied: true,
-                foilTension: 100,
-                coals: prev.coals.map((c) => ({
-                  ...c,
-                  location: 'bowl',
-                  heat: 100,
-                  ashLevel: 0.45,
-                })),
-              };
-            }
-            return { ...prev, stage };
-          });
-        }}
+        onGoStage={handleGoStage}
       />
     </div>
   );
