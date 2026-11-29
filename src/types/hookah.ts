@@ -1,37 +1,166 @@
 export type StageId = 1 | 2 | 3 | 4 | 5 | 6;
 
+export type GameMode = 'free' | 'career';
+
+export type LoungeThemeId = 'royal-gold' | 'midnight-neon' | 'candlelight-rooftop';
+
+export type LedPuckColor = 'none' | 'cyan' | 'violet' | 'amber' | 'emerald';
+
+export type WaterTintId = 'clear' | 'rosewater' | 'berry' | 'citrus';
+
 export type HookahId =
-  | 'khalil-mamoon'
-  | 'matte-cnc'
-  | 'bohemian-crystal'
-  | 'acrylic-cube';
+  | 'khalil-kamanja'
+  | 'khalil-double-pear'
+  | 'steamulation-ultimate'
+  | 'steamulation-pro-mini'
+  | 'wookah-nox'
+  | 'wookah-chameleon'
+  | 'alpha-x'
+  | 'alpha-beat'
+  | 'moze-breeze-two'
+  | 'moze-varity'
+  | 'regal-prince'
+  | 'shishabucks-micro'
+  | 'shishabucks-one'
+  | 'hoob-sub-atom'
+  | 'hoob-go-pro'
+  | 'aeon-edition-4'
+  | 'maklaud-dao'
+  | 'starbuzz-carbine'
+  | 'el-badia-c7'
+  | 'mya-qt'
+  | 'amotion-flashbang'
+  | 'kaloud-krysalis';
+
+export type HookahSilhouette =
+  | 'traditional-tall'
+  | 'pear-tall'
+  | 'german-steel'
+  | 'compact-steel'
+  | 'wood-crystal'
+  | 'matte-purge'
+  | 'resin-sleeve'
+  | 'acrylic-cube'
+  | 'square-tower'
+  | 'magnetic-cube'
+  | 'bronze-totem'
+  | 'tripod-carbine'
+  | 'cage-crystal'
+  | 'lotus-futuristic';
 
 export type BowlId =
   | 'egyptian-clay'
-  | 'glazed-phunnel'
-  | 'silicone-vortex'
-  | 'stoneware';
+  | 'alpaca-rook'
+  | 'hookahjohn-harmony'
+  | 'kaloud-vitria'
+  | 'oblako-phunnel-m'
+  | 'solaris-mercury'
+  | 'quasar-raas'
+  | 'silicone-vortex';
 
 export type FlavourId =
-  | 'double-apple'
-  | 'mint-lemon'
-  | 'blueberry-muffin'
-  | 'watermelon-chill'
-  | 'grape-mint'
-  | 'pan-raas';
+  | 'af-double-apple'
+  | 'af-grape-mint'
+  | 'af-magic-love'
+  | 'ad-love-66'
+  | 'ad-lady-killer'
+  | 'ad-hawaii'
+  | 'sb-blue-mist'
+  | 'sb-pirates-cave'
+  | 'sb-code-69'
+  | 'tg-cane-mint'
+  | 'tg-kashmir-peach'
+  | 'ds-supernova'
+  | 'ds-falling-star'
+  | 'mh-pinkman'
+  | 'fm-white-gummi'
+  | 'fm-ambrosia'
+  | 'az-pan-raas'
+  | 'mz-lemon-mint'
+  | 'sr-istanbul-nights'
+  | 'es-watermelon-lit'
+  | 'tr-twice-ice'
+  | 'hz-what-a-mint'
+  | 'bb-shock-currant'
+  | 'nk-zaghloul';
+
+export type FlavourBrandId =
+  | 'al-fakher'
+  | 'adalya'
+  | 'starbuzz'
+  | 'tangiers'
+  | 'darkside'
+  | 'musthave'
+  | 'fumari'
+  | 'afzal'
+  | 'mazaya'
+  | 'serbetli'
+  | 'eternal-smoke'
+  | 'trifecta'
+  | 'haze'
+  | 'blackburn'
+  | 'nakhla';
+
+export type CoalTypeId =
+  | 'coconut-25'
+  | 'king-27'
+  | 'silver-japanese'
+  | 'quicklight-33'
+  | 'jumbo-40'
+  | 'coconut-flats'
+  | 'hex-logs'
+  | 'hmd-quarter'
+  | 'cocourth-pure'
+  | 'titanium-cube'
+  | 'alfakher-cube'
+  | 'lemonwood-lump';
+
+export type CoalShape =
+  | 'cube'
+  | 'cube-xl'
+  | 'rect-silver'
+  | 'disc'
+  | 'disc-xl'
+  | 'flat'
+  | 'hex'
+  | 'quarter'
+  | 'lump';
 
 export type CoalPlacementMode = 'edge' | 'balanced' | 'center';
 
+export type HookahStyleCategory =
+  | 'traditional-brass'
+  | 'german-steel'
+  | 'russian-modern'
+  | 'exotic-wood'
+  | 'compact-led';
+
+export type FlavourProfileTag =
+  | 'fruity'
+  | 'icy-mint'
+  | 'dark-leaf'
+  | 'citrus'
+  | 'anise-classic'
+  | 'sweet-candy'
+  | 'spiced-floral';
+
+export type HeatTargetLevel = 'low' | 'medium' | 'high';
+
 export interface HookahSpec {
   id: HookahId;
-  name: string;
-  subtitle: string;
+  brand: string;
+  model: string;
+  origin: string;
   height: string;
   drawStyle: string;
-  aestheticMatch: string;
-  bestBowlId: BowlId;
+  materialLabel: string;
+  silhouette: HookahSilhouette;
+  stemColor: string;
   accentColor: string;
-  baseWaterColor: string;
+  sleeveColor?: string;
+  glassColor: string;
+  ledColor?: string;
+  bestBowlIds: BowlId[];
   description: string;
 }
 
@@ -42,68 +171,142 @@ export interface BowlSpec {
   holeStyle: string;
   heatProfile: string;
   capacityGrams: number;
-  description: string;
+  isPhunnel: boolean;
+  isGlass?: boolean;
   primaryColor: string;
   rimColor: string;
+  description: string;
 }
 
 export interface FlavourSpec {
   id: FlavourId;
+  brandId: FlavourBrandId;
+  brandName: string;
+  origin: string;
   name: string;
+  cutType: 'Blonde Leaf' | 'Dark Leaf' | 'Boiled Dark' | 'Traditional';
   notes: string;
   baseColor: string;
   highlightColor: string;
   molassesColor: string;
+  glossiness: number;
   smokeRgb: [number, number, number];
-  cooling: number; // 0 to 10
-  sweetness: number; // 0 to 10
+}
+
+export interface CoalSpec {
+  id: CoalTypeId;
+  name: string;
+  tier: string;
+  dimensions: string;
+  shape: CoalShape;
+  pieceCount: number;
+  heatPower: number; // 1..10
+  ashRate: number; // 0.3..1.0
+  isQuickLight?: boolean;
+  isSilverCoated?: boolean;
+  description: string;
 }
 
 export interface FoilHole {
-  x: number; // normalized -1..1 relative to bowl radius
-  y: number; // normalized -1..1 relative to bowl radius
+  x: number; // -1..1 normalized on bowl surface
+  y: number; // -1..1 normalized on bowl surface
   radius: number;
 }
 
-export interface CoalState {
+export interface CoalPieceState {
   id: number;
-  location: 'box' | 'burner' | 'bowl';
+  location: 'rack' | 'burner' | 'bowl';
   heat: number; // 0..100
   flipped: boolean;
-  burnerSlot: number; // 0..2
-  bowlAngle: number; // radians around perimeter
+  ashLevel: number; // 0..1
+  burnerSlot: number;
 }
 
-export interface CraftBreakdown {
-  pairingScore: number; // /25
-  packScore: number; // /25
-  foilScore: number; // /25
-  coalScore: number; // /25
-  totalScore: number; // /100
-  grade: string;
+export interface TobaccoClump {
+  flavourId: FlavourId;
+  x: number;
+  y: number;
+  z: number;
+  scale: number;
+}
+
+export interface SecretMixRecipe {
+  id: string;
+  name: string;
+  flavours: FlavourId[];
+  clue: string;
+  profile: string;
+  description: string;
+}
+
+export interface CustomMixRecipe {
+  id: string;
+  name: string;
+  flavours: FlavourId[];
+  createdAt: number;
+}
+
+export interface VipOrderTicket {
+  id: string;
+  guestName: string;
+  guestTitle: string;
+  avatarColor: string;
+  avatarInitials: string;
+  cravingText: string;
+  pipeStyle: HookahStyleCategory;
+  pipeStyleLabel: string;
+  preferPhunnel: boolean | null; // true = Phunnel, false = Traditional Multi-Hole, null = Best Match
+  bowlLabel: string;
+  requiredSecretMixId?: string;
+  requiredFlavourTags: FlavourProfileTag[];
+  flavourLabel: string;
+  heatTarget: HeatTargetLevel;
+  heatLabel: string;
+  preferIceOrMintVase: boolean;
+  baseTip: number;
+  patienceSeconds: number;
+}
+
+export interface OrderEvaluationResult {
+  stars: number; // 1..5
+  totalTip: number;
+  xpEarned: number;
+  breakdown: {
+    label: string;
+    passed: boolean;
+    detail: string;
+  }[];
+  guestQuote: string;
+}
+
+export interface CareerProgress {
+  cash: number;
+  reputationXp: number;
+  totalStars: number;
+  ordersServed: number;
 }
 
 export interface HookahSessionState {
   stage: StageId;
-  selectedHookahId: HookahId | null;
+  selectedHookahId: HookahId;
   waterFilled: boolean;
   iceCubesAdded: boolean;
-  selectedBowlId: BowlId | null;
+  mintLemonAdded: boolean;
+  ledPuckColor: LedPuckColor;
+  waterTint: WaterTintId;
+  selectedBowlId: BowlId;
   selectedFlavours: FlavourId[];
-  tobaccoFillPercent: number; // 0..115
-  tobaccoPinches: Array<{
-    flavourId: FlavourId;
-    x: number;
-    y: number;
-    angle: number;
-    scale: number;
-  }>;
+  tobaccoFillPercent: number;
+  tobaccoClumps: TobaccoClump[];
   foilApplied: boolean;
-  foilTension: number; // 0..100
+  foilTension: number;
   foilHoles: FoilHole[];
-  coals: CoalState[];
+  selectedCoalTypeId: CoalTypeId;
+  coals: CoalPieceState[];
   coalPlacementMode: CoalPlacementMode;
   sessionPuffs: number;
-  bowlHeat: number; // 0..100
-  staleSmoke: number; // 0..100
+  bowlHeat: number;
+  loungeTheme: LoungeThemeId;
+  oRingCount: number;
+  oRingStreak: number;
 }

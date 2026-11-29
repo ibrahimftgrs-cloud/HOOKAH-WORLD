@@ -1,6 +1,6 @@
 {
-  "name": "Majlis Hookah Lounge",
-  "description": "An interactive 2.5D step-by-step Hookah & Shisha Lounge simulator with tactile bowl pairing, flavour mixing, foil piercing, coal heating, and volumetric smoke physics.",
+  "name": "Royal Majlis 3D Hookah Lounge",
+  "description": "Real-time Three.js 3D Hookah & Shisha Lounge simulator with 22 hookahs, 8 chillams, 24 flavours, unrestricted foil piercing, 12 charcoal grades, and dense volumetric smoke clouds.",
   "requestFramePermissions": [],
   "majorCapabilities": []
 }
