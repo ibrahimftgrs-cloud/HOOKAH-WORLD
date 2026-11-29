@@ -35,18 +35,97 @@ const _burnerSlots = [
   new THREE.Vector3(-1.75, 0.265, 0.16),
 ];
 
+function normalizeBowlHeat(bowlHeat: number): number {
+  return THREE.MathUtils.clamp((bowlHeat - 90) / 150, 0, 1);
+}
+
+// Smooth piecewise curves mapped to Bowl Temperature Gauge (0%–100%):
+//   0%–35%  (Low Heat):       alpha 0.18–0.30, smaller scale, wispy curls
+//   36%–75% (Sweet Spot):     alpha 0.55–0.75, fuller billowing volume
+//   76%–100% (Overheating):   alpha 0.85–0.95, heavy plumes + warm grey-ember undertone
+function sampleHeatOpacity(h: number): number {
+  if (h <= 0.35) {
+    return THREE.MathUtils.lerp(0.18, 0.30, h / 0.35);
+  }
+  if (h <= 0.42) {
+    return THREE.MathUtils.lerp(0.30, 0.55, (h - 0.35) / 0.07);
+  }
+  if (h <= 0.75) {
+    return THREE.MathUtils.lerp(0.55, 0.75, (h - 0.42) / 0.33);
+  }
+  if (h <= 0.82) {
+    return THREE.MathUtils.lerp(0.75, 0.85, (h - 0.75) / 0.07);
+  }
+  return THREE.MathUtils.lerp(0.85, 0.95, (h - 0.82) / 0.18);
+}
+
+function sampleHeatScaleMult(h: number): number {
+  if (h <= 0.35) {
+    return THREE.MathUtils.lerp(0.62, 0.82, h / 0.35);
+  }
+  if (h <= 0.75) {
+    return THREE.MathUtils.lerp(0.82, 1.22, (h - 0.35) / 0.40);
+  }
+  return THREE.MathUtils.lerp(1.22, 1.50, (h - 0.75) / 0.25);
+}
+
+function sampleHeatGrowMult(h: number): number {
+  if (h <= 0.35) {
+    return THREE.MathUtils.lerp(0.55, 0.78, h / 0.35);
+  }
+  if (h <= 0.75) {
+    return THREE.MathUtils.lerp(0.78, 1.18, (h - 0.35) / 0.40);
+  }
+  return THREE.MathUtils.lerp(1.18, 1.48, (h - 0.75) / 0.25);
+}
+
+function sampleHeatORingTubeScale(h: number): number {
+  if (h <= 0.35) {
+    return THREE.MathUtils.lerp(0.52, 0.74, h / 0.35);
+  }
+  if (h <= 0.75) {
+    return THREE.MathUtils.lerp(0.74, 1.24, (h - 0.35) / 0.40);
+  }
+  return THREE.MathUtils.lerp(1.24, 1.85, (h - 0.75) / 0.25);
+}
+
+function sampleHeatORingOpacity(h: number): number {
+  if (h <= 0.35) {
+    return THREE.MathUtils.lerp(0.18, 0.30, h / 0.35);
+  }
+  if (h <= 0.42) {
+    return THREE.MathUtils.lerp(0.30, 0.58, (h - 0.35) / 0.07);
+  }
+  if (h <= 0.75) {
+    return THREE.MathUtils.lerp(0.58, 0.78, (h - 0.42) / 0.33);
+  }
+  if (h <= 0.82) {
+    return THREE.MathUtils.lerp(0.78, 0.86, (h - 0.75) / 0.07);
+  }
+  return THREE.MathUtils.lerp(0.86, 0.95, (h - 0.82) / 0.18);
+}
+
+function sampleHeatEmberBlend(h: number): number {
+  return h <= 0.75 ? 0 : THREE.MathUtils.clamp((h - 0.75) / 0.25, 0, 1) * 0.38;
+}
+
 interface SmokeCloudUnit {
   sprite: THREE.Sprite;
   active: boolean;
+  isAmbient: boolean;
+  isPurge: boolean;
   vx: number;
   vy: number;
   vz: number;
   sideDrift: number;
-  scale: number;
+  baseScale: number;
   growRate: number;
   life: number;
   maxLife: number;
-  maxOpacity: number;
+  opacityFactor: number;
+  baseR: number;
+  baseG: number;
+  baseB: number;
   seed: number;
 }
 
@@ -62,6 +141,7 @@ interface EmberSpark {
 
 interface SmokeORingUnit {
   mesh: THREE.Mesh;
+  material: THREE.ShaderMaterial;
   active: boolean;
   vx: number;
   vy: number;
@@ -71,6 +151,9 @@ interface SmokeORingUnit {
   maxLife: number;
   delay: number;
   spin: number;
+  baseR: number;
+  baseG: number;
+  baseB: number;
 }
 
 export interface EngineCallbacks {
@@ -214,6 +297,7 @@ export class HookahLoungeEngine {
   private isInhaling = false;
   private inhaleIntensity = 0;
   private waterFillAnim = 1;
+  private smoothedHeatNorm: number;
 
   constructor(
     container: HTMLElement,
@@ -222,6 +306,7 @@ export class HookahLoungeEngine {
   ) {
     this.container = container;
     this.state = initialState;
+    this.smoothedHeatNorm = normalizeBowlHeat(initialState.bowlHeat);
     this.callbacks = callbacks;
 
     this.isSoftwareGl = (() => {
@@ -687,7 +772,7 @@ export class HookahLoungeEngine {
   }
 
   private initSmokePool(): void {
-    const count = this.isLowTier ? 100 : 160;
+    const count = this.isLowTier ? 120 : 180;
     for (let i = 0; i < count; i++) {
       const mat = new THREE.SpriteMaterial({
         map: this.smokeTex,
@@ -702,34 +787,70 @@ export class HookahLoungeEngine {
       this.smokePool.push({
         sprite,
         active: false,
+        isAmbient: false,
+        isPurge: false,
         vx: 0,
         vy: 0,
         vz: 0,
         sideDrift: 0,
-        scale: 0.35,
+        baseScale: 0.35,
         growRate: 0.85,
         life: 0,
         maxLife: 2.0,
-        maxOpacity: 0.36,
+        opacityFactor: 1.0,
+        baseR: 0.96,
+        baseG: 0.96,
+        baseB: 0.98,
         seed: Math.random() * 100,
       });
     }
   }
 
   private initORingPool(): void {
-    const geo = new THREE.TorusGeometry(0.11, 0.026, 12, 30);
+    const geo = new THREE.TorusGeometry(0.11, 0.026, 14, 32);
     for (let i = 0; i < 16; i++) {
-      const mat = new THREE.MeshBasicMaterial({
-        color: 0xffffff,
+      const mat = new THREE.ShaderMaterial({
         transparent: true,
-        opacity: 0,
         depthWrite: false,
+        uniforms: {
+          uTubeScale: { value: 1.0 },
+          uOpacity: { value: 0.0 },
+          uSoftness: { value: 0.75 },
+          uColor: { value: new THREE.Color(0xf4f6fa) },
+        },
+        vertexShader: `
+          uniform float uTubeScale;
+          varying vec3 vViewNormal;
+          varying vec3 vViewPos;
+          void main() {
+            vec3 displaced = position + normal * (0.026 * (uTubeScale - 1.0));
+            vec4 mvPos = modelViewMatrix * vec4(displaced, 1.0);
+            vViewPos = mvPos.xyz;
+            vViewNormal = normalize(normalMatrix * normal);
+            gl_Position = projectionMatrix * mvPos;
+          }
+        `,
+        fragmentShader: `
+          uniform vec3 uColor;
+          uniform float uOpacity;
+          uniform float uSoftness;
+          varying vec3 vViewNormal;
+          varying vec3 vViewPos;
+          void main() {
+            vec3 viewDir = normalize(-vViewPos);
+            float facing = clamp(dot(normalize(vViewNormal), viewDir), 0.0, 1.0);
+            float alphaProfile = pow(facing, uSoftness);
+            float finalAlpha = clamp(uOpacity * alphaProfile, 0.0, 0.96);
+            gl_FragColor = vec4(uColor, finalAlpha);
+          }
+        `,
       });
       const mesh = new THREE.Mesh(geo, mat);
       mesh.visible = false;
       this.smokeGroup.add(mesh);
       this.oRingPool.push({
         mesh,
+        material: mat,
         active: false,
         vx: 0,
         vy: 0,
@@ -739,6 +860,9 @@ export class HookahLoungeEngine {
         maxLife: 2.2,
         delay: 0,
         spin: 0,
+        baseR: 0.96,
+        baseG: 0.96,
+        baseB: 0.98,
       });
     }
   }
@@ -1294,28 +1418,58 @@ export class HookahLoungeEngine {
       ? FLAVOURS.find((f) => f.id === firstFlavourId)
       : undefined;
 
-    _tempColor.setHex(0xf4f6fa);
+    let baseR = 0.96;
+    let baseG = 0.965;
+    let baseB = 0.98;
     if (firstFlavour) {
       const [r, g, b] = firstFlavour.smokeRgb;
-      _tempColor.setRGB(r / 255, g / 255, b / 255);
+      baseR = r / 255;
+      baseG = g / 255;
+      baseB = b / 255;
     }
 
-    // Cohesive, dense right-side plume channel (keeps center 3D hookah & HUD crisp and unobstructed)
-    const maxBudget = this.isLowTier ? 24 + intensity * 20 : 38 + intensity * 30;
-    const spawnCount = Math.round(maxBudget);
+    const h = this.smoothedHeatNorm;
+    const emberBlend = sampleHeatEmberBlend(h);
+    _tempColor.setRGB(
+      THREE.MathUtils.lerp(baseR, 0.76, emberBlend),
+      THREE.MathUtils.lerp(baseG, 0.69, emberBlend),
+      THREE.MathUtils.lerp(baseB, 0.64, emberBlend)
+    );
+
+    const heatCountBase =
+      h <= 0.35
+        ? THREE.MathUtils.lerp(14, 24, h / 0.35)
+        : h <= 0.75
+        ? THREE.MathUtils.lerp(32, 54, (h - 0.35) / 0.40)
+        : THREE.MathUtils.lerp(56, 74, (h - 0.75) / 0.25);
+
+    const tierScale = this.isLowTier ? 0.68 : 1.0;
+    const spawnCount = Math.max(
+      8,
+      Math.round(heatCountBase * (0.72 + intensity * 0.34) * tierScale)
+    );
+    const baseMaxLife = h <= 0.35 ? 1.35 : h <= 0.75 ? 1.95 : 2.15;
+    const initScaleBase = h <= 0.35 ? 0.18 : h <= 0.75 ? 0.30 : 0.40;
+
     let spawned = 0;
 
+    // Cohesive, heat-reactive right-side plume channel (keeps center 3D hookah & HUD crisp)
     for (let i = 0; i < this.smokePool.length && spawned < spawnCount; i++) {
       const p = this.smokePool[i];
       if (p.active) continue;
 
       const spreadIdx = spawned / spawnCount;
       p.active = true;
+      p.isAmbient = false;
+      p.isPurge = false;
       p.life = 0;
-      p.maxLife = 1.75 + Math.random() * 1.15;
-      p.maxOpacity = 0.24 + Math.random() * 0.22 * (0.65 + intensity * 0.45);
-      p.scale = 0.28 + Math.random() * 0.24;
-      p.growRate = 0.72 + Math.random() * 0.48;
+      p.maxLife = baseMaxLife + Math.random() * (h <= 0.35 ? 0.65 : 1.1);
+      p.opacityFactor = (0.86 + Math.random() * 0.2) * (0.82 + intensity * 0.22);
+      p.baseScale = initScaleBase + Math.random() * 0.16;
+      p.growRate = 0.66 + Math.random() * 0.42;
+      p.baseR = baseR;
+      p.baseG = baseG;
+      p.baseB = baseB;
 
       // Launch from lifted right-hand mouthpiece and sweep into the right/upper-right lounge air
       p.sprite.position.set(
@@ -1348,11 +1502,16 @@ export class HookahLoungeEngine {
       const dirX = origin.x < 0 ? -1 : 1;
 
       p.active = true;
+      p.isAmbient = false;
+      p.isPurge = true;
       p.life = 0;
       p.maxLife = 1.15 + Math.random() * 0.55;
-      p.maxOpacity = 0.34;
-      p.scale = 0.18 + Math.random() * 0.14;
+      p.opacityFactor = 0.42;
+      p.baseScale = 0.18 + Math.random() * 0.14;
       p.growRate = 0.85;
+      p.baseR = 0.95;
+      p.baseG = 0.97;
+      p.baseB = 1.0;
       p.sideDrift = dirX * 0.85;
       p.sprite.position.set(origin.x, origin.y, origin.z);
       p.vx = dirX * (1.9 + Math.random() * 1.1);
@@ -1372,11 +1531,25 @@ export class HookahLoungeEngine {
       ? FLAVOURS.find((f) => f.id === firstFlavourId)
       : undefined;
 
-    _tempColor.setHex(0xf4f6fa);
+    let baseR = 0.96;
+    let baseG = 0.965;
+    let baseB = 0.98;
     if (firstFlavour) {
       const [r, g, b] = firstFlavour.smokeRgb;
-      _tempColor.setRGB(r / 255, g / 255, b / 255);
+      baseR = r / 255;
+      baseG = g / 255;
+      baseB = b / 255;
     }
+
+    const h = this.smoothedHeatNorm;
+    const emberBlend = sampleHeatEmberBlend(h);
+    _tempColor.setRGB(
+      THREE.MathUtils.lerp(baseR, 0.76, emberBlend),
+      THREE.MathUtils.lerp(baseG, 0.69, emberBlend),
+      THREE.MathUtils.lerp(baseB, 0.64, emberBlend)
+    );
+    const tubeScale = sampleHeatORingTubeScale(h);
+    const ringBaseLife = h <= 0.35 ? 1.55 : h <= 0.75 ? 2.55 : 2.35;
 
     let launched = 0;
     for (let i = 0; i < this.oRingPool.length && launched < 3; i++) {
@@ -1386,8 +1559,11 @@ export class HookahLoungeEngine {
       ring.active = true;
       ring.life = 0;
       ring.delay = launched * 0.16;
-      ring.maxLife = 2.0 + launched * 0.22;
-      ring.scale = 0.55;
+      ring.maxLife = ringBaseLife + launched * 0.22;
+      ring.scale = 0.52;
+      ring.baseR = baseR;
+      ring.baseG = baseG;
+      ring.baseB = baseB;
       ring.mesh.position.set(
         0.58 + launched * 0.08,
         1.16 + launched * 0.06,
@@ -1399,9 +1575,9 @@ export class HookahLoungeEngine {
       ring.vz = -0.25 + (Math.random() - 0.5) * 0.15;
       ring.spin = (launched % 2 === 0 ? 1 : -1) * 0.6;
 
-      const mat = ring.mesh.material as THREE.MeshBasicMaterial;
-      mat.color.copy(_tempColor);
-      mat.opacity = 0;
+      ring.material.uniforms.uTubeScale.value = tubeScale;
+      ring.material.uniforms.uColor.value.copy(_tempColor);
+      ring.material.uniforms.uOpacity.value = 0;
       ring.mesh.visible = false;
       launched++;
     }
@@ -1435,12 +1611,17 @@ export class HookahLoungeEngine {
       const p = this.smokePool[i];
       if (p.active) continue;
       p.active = true;
+      p.isAmbient = true;
+      p.isPurge = false;
       p.life = 0;
-      p.maxLife = 1.5 + Math.random() * 0.65;
-      p.maxOpacity = 0.1;
-      p.scale = 0.12;
+      p.maxLife = 1.45 + Math.random() * 0.65;
+      p.opacityFactor = 0.22;
+      p.baseScale = 0.11;
       p.growRate = 0.36;
-      p.sideDrift = 0.12;
+      p.baseR = 0.95;
+      p.baseG = 0.93;
+      p.baseB = 0.90;
+      p.sideDrift = 0.14;
       p.sprite.position.set(
         (Math.random() - 0.5) * 0.14,
         this.bowlMountY + this.bowlFoilY + 0.1,
@@ -1920,12 +2101,23 @@ export class HookahLoungeEngine {
       sp.mesh.scale.setScalar(s);
     }
 
-    // Subtle wispy heat trail when coals sit on the bowl
-    if (bowlCoalsCount > 0 && Math.random() < (this.isInhaling ? 0.45 : 0.16)) {
+    // Smoothly track bowlHeat (0%–100%) every frame for continuous smoke & O-ring interpolation
+    const targetHeatNorm = normalizeBowlHeat(this.state.bowlHeat);
+    this.smoothedHeatNorm = THREE.MathUtils.damp(this.smoothedHeatNorm, targetHeatNorm, 6.0, dt);
+    const h = this.smoothedHeatNorm;
+    const heatOpacity = sampleHeatOpacity(h);
+    const heatScaleMult = sampleHeatScaleMult(h);
+    const heatGrowMult = sampleHeatGrowMult(h);
+    const heatMaxScale = 1.35 + h * 1.55;
+    const emberBlend = sampleHeatEmberBlend(h);
+
+    // Subtle wispy heat trail when coals sit on the bowl (scales with bowlHeat)
+    const wispChance = (this.isInhaling ? 0.32 : 0.08) + h * 0.26;
+    if (bowlCoalsCount > 0 && Math.random() < wispChance) {
       this.spawnAmbientBowlWisp();
     }
 
-    // Stage 6 & Ambient Side-Plume Volumetric Smoke Physics (Pooled, Auto-Recycled)
+    // Stage 6 & Ambient Side-Plume Volumetric Smoke Physics (Pooled, Heat-Reactive)
     for (let i = 0; i < this.smokePool.length; i++) {
       const p = this.smokePool[i];
       if (!p.active) continue;
@@ -1946,24 +2138,51 @@ export class HookahLoungeEngine {
       const curlX = Math.sin(elapsed * 1.6 + p.seed + p.sprite.position.y * 1.9) * 0.34;
       const curlZ = Math.cos(elapsed * 1.2 + p.seed + p.sprite.position.x * 1.5) * 0.26;
       p.vx = THREE.MathUtils.damp(p.vx, p.sideDrift + curlX, 2.2, dt);
-      p.vy = THREE.MathUtils.damp(p.vy, 0.62, 1.6, dt);
+      p.vy = THREE.MathUtils.damp(p.vy, 0.56 + h * 0.16, 1.6, dt);
       p.vz = THREE.MathUtils.damp(p.vz, curlZ, 2.0, dt);
 
       p.sprite.position.x += p.vx * dt;
       p.sprite.position.y += p.vy * dt;
       p.sprite.position.z += p.vz * dt;
 
-      p.scale = Math.min(2.15, p.scale + p.growRate * dt);
-      p.sprite.scale.set(p.scale, p.scale, 1);
+      if (p.isAmbient || p.isPurge) {
+        p.baseScale = Math.min(1.45, p.baseScale + p.growRate * dt);
+        p.sprite.scale.set(p.baseScale, p.baseScale, 1);
+      } else {
+        p.baseScale = Math.min(heatMaxScale, p.baseScale + p.growRate * heatGrowMult * dt);
+        const effScale = p.baseScale * heatScaleMult;
+        p.sprite.scale.set(effScale, effScale, 1);
+      }
 
       const fadeIn = Math.min(1, t * 8.5);
-      const fadeOut = Math.pow(1 - t, 1.35);
+      const fadeOut = Math.pow(1 - t, p.isAmbient ? 1.4 : 1.28);
       const mat = p.sprite.material as THREE.SpriteMaterial;
-      mat.opacity = p.maxOpacity * fadeIn * fadeOut;
+      const targetPeakAlpha = p.isPurge
+        ? 0.34
+        : p.isAmbient
+        ? Math.min(0.24, heatOpacity * p.opacityFactor)
+        : Math.min(0.95, heatOpacity * p.opacityFactor);
+      mat.opacity = targetPeakAlpha * fadeIn * fadeOut;
+      if (!p.isPurge) {
+        mat.color.setRGB(
+          THREE.MathUtils.lerp(p.baseR, 0.76, emberBlend),
+          THREE.MathUtils.lerp(p.baseG, 0.69, emberBlend),
+          THREE.MathUtils.lerp(p.baseB, 0.64, emberBlend)
+        );
+      }
       mat.rotation += dt * 0.22 * (i % 2 === 0 ? 1 : -1);
     }
 
-    // Stage 6: 3D Torus Smoke O-Rings drifting into Side-Plume Channel
+    // Stage 6: 3D Torus Smoke O-Rings drifting into Side-Plume Channel (Shader-Driven Thickness & Opacity)
+    const oRingTubeScale = sampleHeatORingTubeScale(h);
+    const oRingTargetOpacity = sampleHeatORingOpacity(h);
+    const oRingSoftness =
+      h <= 0.35
+        ? THREE.MathUtils.lerp(1.35, 1.0, h / 0.35)
+        : h <= 0.75
+        ? THREE.MathUtils.lerp(1.0, 0.65, (h - 0.35) / 0.40)
+        : THREE.MathUtils.lerp(0.65, 0.45, (h - 0.75) / 0.25);
+
     for (let i = 0; i < this.oRingPool.length; i++) {
       const ring = this.oRingPool[i];
       if (!ring.active) continue;
@@ -1987,15 +2206,22 @@ export class HookahLoungeEngine {
       ring.mesh.position.y += ring.vy * dt;
       ring.mesh.position.z += ring.vz * dt;
 
-      ring.scale = 0.55 + t * 2.1;
+      ring.scale = 0.52 + t * (1.55 + h * 1.15);
       ring.mesh.scale.setScalar(ring.scale);
       ring.mesh.rotation.z += ring.spin * dt;
       ring.mesh.rotation.x += 0.18 * dt;
 
       const fadeIn = Math.min(1, t * 9.0);
-      const fadeOut = Math.pow(1 - t, 1.4);
-      const mat = ring.mesh.material as THREE.MeshBasicMaterial;
-      mat.opacity = 0.36 * fadeIn * fadeOut;
+      const fadeOut = Math.pow(1 - t, 1.25);
+      const uniforms = ring.material.uniforms;
+      uniforms.uTubeScale.value = oRingTubeScale;
+      uniforms.uSoftness.value = oRingSoftness;
+      uniforms.uOpacity.value = oRingTargetOpacity * fadeIn * fadeOut;
+      uniforms.uColor.value.setRGB(
+        THREE.MathUtils.lerp(ring.baseR, 0.76, emberBlend),
+        THREE.MathUtils.lerp(ring.baseG, 0.69, emberBlend),
+        THREE.MathUtils.lerp(ring.baseB, 0.64, emberBlend)
+      );
     }
   }
 
